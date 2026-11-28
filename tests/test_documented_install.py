@@ -1194,13 +1194,18 @@ RELATIONSHIP_DOCUMENTS = (
     "docs/systems/board-web/README.md",
 )
 # Wording for the card relationship text, the dependent list and the selection
-# the board replaced: none of the relationship documents may keep it.
+# the board replaced, and for the card marker it removed: none of the
+# relationship documents may keep it.
 RETIRED_RELATIONSHIP_TEXT = (
     "shows links to its resolved prerequisite and dependent items",
     "draws every one of them, and marks the cards at their other ends",
     "`needs:`",
     "`blocks:`",
     "**Blocks**",
+    "Prerequisite not drawn",
+    "shows one marker",
+    "shows the marker",
+    "no marker shows",
 )
 
 
@@ -1242,11 +1247,6 @@ def test_board_relationship_text_matches_the_outstanding_filter():
         "A card with no outstanding prerequisite turns teal and says \"No outstanding "
         "prerequisite.\" as its start text for a screen reader.",
         "Neither signal depends on what the board displays or on what the search hides.",
-        "A card with an outstanding prerequisite that has no drawn arrow shows one "
-        "marker, \"Prerequisite not drawn\".",
-        "It marks an unresolved target or a prerequisite card the board does not "
-        "display, whether **Hide terminal rows** or the search box hides it.",
-        "It also marks an edge without a free lane and a card sharing a Package ID.",
         "**Needs** names exactly the selected card's outstanding prerequisites, read "
         "from the full catalog.",
         "An entry is a link that selects the prerequisite's card when the board "
@@ -1257,8 +1257,10 @@ def test_board_relationship_text_matches_the_outstanding_filter():
         "The search box changes neither the list nor whether an entry is a link.",
         "A card with nothing outstanding has no **Needs** list.",
         "With no scan served, every declared prerequisite is outstanding.",
-        "The board then draws every arrow, no marker shows, and only a card that "
-        "declares no prerequisite is teal.",
+        "The board then draws every arrow, and only a card that declares no "
+        "prerequisite is teal.",
+        "An outstanding relationship that gets no arrow lane is drawn, dashed, while "
+        "either of its cards is selected.",
     ):
         assert marker in guide, marker
     # The marking reads the provider's merge fact, never the dependents' state.
@@ -1276,7 +1278,6 @@ def test_board_relationship_text_matches_the_outstanding_filter():
         "It draws an arrow only for an outstanding prerequisite.",
         "takes the teal surface and the start text \"No outstanding prerequisite.\" "
         "together",
-        "It covers an unresolved target and a prerequisite card the board does not show.",
         "Each column plans at most eight arrow lanes.",
         "An outstanding relationship left without one is drawn, dashed, while either "
         "of its cards is selected.",

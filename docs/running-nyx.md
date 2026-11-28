@@ -1375,11 +1375,7 @@ uncheck **Hide terminal rows**.
 
 A card with no outstanding prerequisite turns teal and says "No outstanding
 prerequisite." as its start text for a screen reader. Neither signal depends on
-what the board displays or on what the search hides. A card with an outstanding
-prerequisite that has no drawn arrow shows one marker, "Prerequisite not
-drawn". It marks an unresolved target or a prerequisite card the board does not
-display, whether **Hide terminal rows** or the search box hides it. It also
-marks an edge without a free lane and a card sharing a Package ID.
+what the board displays or on what the search hides.
 
 Right-click a card to copy the full directory path of its work item. Nyx shows
 a brief confirmation beside the card when the copy succeeds.
@@ -1467,7 +1463,7 @@ three minutes while a board page is open, so the line updates on its own;
 **Search** covers it. While Nyx has no scan to serve, no card
 shows a line and the issues panel says `Code Status unavailable`. With no scan
 served, every declared prerequisite is outstanding. The board then draws every
-arrow, no marker shows, and only a card that declares no prerequisite is teal.
+arrow, and only a card that declares no prerequisite is teal.
 The lines are
 also hidden, with no message, while the board displays a configuration other
 than the one the scan was made under: after a board settings save on the same
@@ -1504,7 +1500,7 @@ Each project column reserves at most eight arrow lanes.
 Lane planning reads every declared relationship, merged or not, so a merged
 relationship can hold a lane that an outstanding one needs. An outstanding
 relationship that gets no arrow lane is drawn, dashed, while either of its
-cards is selected. Its dependent shows the marker. Cards do not print their
+cards is selected. Cards do not print their
 relationships. The work item panel's **Needs** list names every outstanding
 prerequisite of the selected card.
 

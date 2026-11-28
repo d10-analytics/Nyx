@@ -19,12 +19,9 @@ README is narrative only.
   read every declared relationship, so a card does not move when a prerequisite
   merges. A card with no outstanding prerequisite takes the teal surface and the
   start text "No outstanding prerequisite." together. These two signals ignore
-  what the board shows and what the search hides. A card whose outstanding
-  prerequisite has no drawn arrow shows one marker, "Prerequisite not drawn".
-  It covers an unresolved target and a prerequisite card the board does not
-  show. It also covers an edge without a free lane and a card sharing a Package
-  ID. Each column plans at most eight arrow lanes. An outstanding relationship
-  left without one is drawn, dashed, while either of its cards is selected.
+  what the board shows and what the search hides. Each column plans at most
+  eight arrow lanes. An outstanding relationship left without one is drawn,
+  dashed, while either of its cards is selected.
   Selecting a card emphasises its outstanding arrows, drawn or dashed, and
   marks only the cards at the other end of those connections.
 - Installs a changed catalog itself at the next ten-second check, or at once
