@@ -3468,8 +3468,6 @@ def test_no_incoming_text_matches_the_color_and_ignores_search(open_page):
                 if "no-incoming-arrow" in card.get_attribute("class").split() else ""
             )
             assert start.text_content() == expected
-            # No scan is served here, so no card carries the marker.
-            assert card.locator(".card-not-drawn:not([hidden])").count() == 0
 
     source = page.locator(f'.card[data-package-id="{STEP_ONE}"] .card-start-text')
     dependent = page.locator(f'.card[data-package-id="{STEP_TWO}"] .card-start-text')
@@ -3891,9 +3889,9 @@ def test_rail_lanes_are_capped_and_overflow_is_drawn_for_the_selected_card(open_
     assert page.locator(".connection.overflow").count() == 4
     assert page.locator(".card.related").count() == 12
 
-    # A served scan whose every target is unmerged keeps the same lanes, and the
-    # dependent of the connection that found none carries the marker: a
-    # connection drawn only while selected is still one the board does not draw.
+    # A served scan whose every target is unmerged keeps the same lanes: a
+    # connection drawn only while selected is still one the board does not draw,
+    # so it holds no lane.
     served = open_page(
         StaticClient(value),
         settings=BrowserSettings(revision=READINESS_REVISION),
@@ -3907,23 +3905,19 @@ def test_rail_lanes_are_capped_and_overflow_is_drawn_for_the_selected_card(open_
     assert served.locator(".cell").evaluate_all(
         "cells => cells.map(cell => getComputedStyle(cell).paddingLeft)") == ["132px"]
     assert connection_pairs(served) == {(ids[0], dependent) for dependent in ids[1:9]}
+    assert_no_card_marker(readiness_states(served))
     # The hub declares no prerequisite, so it is ready; every dependent waits on
-    # the unmerged hub, so none is, and only the ones drawn by the selection
-    # carry the marker.
+    # the unmerged hub, so none is.
     hub_served = served.locator(f'.card[data-package-id="{ids[0]}"]')
     assert "no-incoming-arrow" in hub_served.get_attribute("class").split()
     assert hub_served.locator(".card-start-text").text_content() == (
         "No outstanding prerequisite.")
-    assert hub_served.locator(".card-not-drawn").is_hidden()
-    for index, package_id in enumerate(ids[1:], start=1):
+    for package_id in ids[1:]:
         card = served.locator(f'.card[data-package-id="{package_id}"]')
         assert "no-incoming-arrow" not in card.get_attribute("class").split()
         assert card.locator(".card-start-text").text_content() == ""
-        assert card.locator(".card-not-drawn").is_hidden() is (index <= 8)
-    assert served.locator(".card-not-drawn:not([hidden])").all_text_contents() == [
-        "Prerequisite not drawn"] * 4
-    # Selected, the lane-less connection is dashed and its dependent keeps the
-    # marker, which says the board draws it only for the selection.
+    # Selected, the lane-less connection is dashed: the board draws it only for
+    # the selection.
     served.locator(f'.card[data-package-id="{ids[10]}"]').click()
     assert connection_pairs(served) == planned | {(ids[0], ids[10])}
     assert served.locator(".connection.overflow").count() == 1
@@ -3933,7 +3927,7 @@ def test_rail_lanes_are_capped_and_overflow_is_drawn_for_the_selected_card(open_
         "rail => getComputedStyle(rail).strokeDasharray") != "none"
     assert served.locator(".card.related").evaluate_all(
         "cards => cards.map(card => card.dataset.packageId)") == [ids[0]]
-    assert served.locator(f'.card[data-package-id="{ids[10]}"] .card-not-drawn').is_visible()
+    assert_no_card_marker(readiness_states(served))
 
 
 def test_upward_edge_rails_use_separate_lanes(open_page):
@@ -6673,7 +6667,7 @@ def test_code_status_waits_for_the_card_the_scan_names(open_page, real_checkouts
 
 
 # ---------------------------------------------------------------------------
-# Prerequisite readiness: the ready signal, the marker and the drawn arrows
+# Prerequisite readiness: the ready signal and the drawn arrows
 # ---------------------------------------------------------------------------
 
 # The configuration the synthetic catalog below and every scan served to it were
@@ -6729,13 +6723,6 @@ READINESS_READY = READINESS_UNDECLARED | {
     "Alpha/Queue/satisfied-dependent",
     "Alpha/Queue/entryless-dependent",
     "Alpha/Queue/completion-dependent",
-}
-# Every card whose outstanding prerequisite the board does not draw.
-READINESS_MARKED = {
-    "Alpha/Queue/missing-dependent",
-    "Alpha/Queue/twin-one",
-    "Alpha/Queue/twin-two",
-    "Alpha/Queue/hidden-dependent",
 }
 # The connections that resolve at all, which is what the board draws while no
 # scan is served.
@@ -6876,30 +6863,49 @@ def sealed_checkouts_document(facts):
     return redigest(document)
 
 
+CARD_CHILDREN = [
+    "card-title", "card-filepath", "card-tags", "visually-hidden card-start-text"]
+
+
+def assert_no_card_marker(states):
+    """No card carries the removed marker's wording or an element of its own.
+
+    ``states`` is one ``readiness_states`` reading.  The wording is matched
+    against each card's ``textContent``, which still holds text inside a hidden
+    element, and the children are matched against each direct child's class name
+    list in the order the card renders them.
+    """
+    for path, state in states.items():
+        assert "Prerequisite not drawn" not in state["textContent"], path
+        assert state["children"] == CARD_CHILDREN, path
+
+
 def readiness_states(page):
-    """Each rendered card's ready signal: its teal class, start text and marker."""
+    """Each rendered card's ready signal: its teal class, start text, and what a
+    removed marker would have to change, its whole text and its direct children."""
     return page.locator(".card[data-package-path]").evaluate_all("""cards => {
       return Object.fromEntries(cards.map(card => [card.dataset.packagePath, {
         teal: card.classList.contains('no-incoming-arrow'),
         start: card.querySelector('.card-start-text').textContent,
-        marker: !card.querySelector('.card-not-drawn').hidden,
+        textContent: card.textContent,
+        children: [...card.children].map(child => child.className),
       }]));
     }""")
 
 
-def assert_ready_signals(page, *, ready, marked):
-    """Every card is ready exactly when named, with one marker exactly where named.
+def assert_ready_signals(page, *, ready):
+    """Every card is ready exactly when named, and no card shows a marker.
 
     The teal class and the start text are one signal: a card is ready when it
     carries nothing outstanding, and it reads so in both places together.
     """
     states = readiness_states(page)
-    assert set(ready) | set(marked) <= set(states)
+    assert set(ready) <= set(states)
+    assert_no_card_marker(states)
     for path, state in states.items():
         assert state["teal"] is (path in ready), path
         assert state["start"] == (
             "No outstanding prerequisite." if path in ready else ""), path
-        assert state["marker"] is (path in marked), path
 
 
 def card_layout(page):
@@ -6946,24 +6952,7 @@ def test_prerequisite_readiness_follows_the_served_scan(open_page):
     wait_for_responses(page, "checkoutsResponses", 1)
     settle_frames(page)
     assert connection_pairs(page) == READINESS_OUTSTANDING_PAIRS
-    assert_ready_signals(page, ready=READINESS_READY, marked=READINESS_MARKED)
-    assert page.locator(".card-not-drawn:not([hidden])").all_text_contents() == [
-        "Prerequisite not drawn"] * len(READINESS_MARKED)
-    # The marker is one small line of that wording, readable in both themes, and
-    # it takes no room in its card: it is in the corner, not in the flow.
-    marked_card = page.locator('.card[data-package-path="Alpha/Queue/hidden-dependent"]')
-    card_box = marked_card.bounding_box()
-    for theme in ("dark", "light"):
-        page.get_by_label("Theme", exact=True).select_option(theme)
-        marker = marked_card.locator(".card-not-drawn")
-        assert marker.is_visible()
-        assert marker.inner_text() == "Prerequisite not drawn"
-        marker_box = marker.bounding_box()
-        assert marker_box["height"] < card_box["height"] / 4, (theme, marker_box)
-        colors = marker.evaluate(
-            "node => [getComputedStyle(node).color, getComputedStyle(node).backgroundColor]")
-        assert contrast_ratio(colors[0], colors[1]) >= 4.5, (theme, colors)
-    page.get_by_label("Theme", exact=True).select_option("dark")
+    assert_ready_signals(page, ready=READINESS_READY)
     # Order, boxes and the reserved lanes come from every declared edge, merged
     # or not, so they are what a later merge must leave alone.
     layout = card_layout(page)
@@ -6971,20 +6960,18 @@ def test_prerequisite_readiness_follows_the_served_scan(open_page):
     tracks = column_tracks(page)
 
     # A search hides the unmerged provider the dependent waits on, and nothing
-    # else: the dependent gains the marker and keeps the plain surface.
+    # else: the dependent keeps its plain surface and its entry.
     before = readiness_states(page)
     page.fill("#filter", "aardvark")
     after = readiness_states(page)
     assert {path: (state["teal"], state["start"]) for path, state in after.items()} == {
         path: (state["teal"], state["start"]) for path, state in before.items()}
-    # The search hides every outstanding prerequisite, so each dependent whose
-    # connection it hides gains the marker and no card changes colour.
-    assert {path for path, state in after.items() if state["marker"]} == READINESS_MARKED | {
-        "Alpha/Queue/zebra-dependent", "Alpha/Queue/open-dependent",
-        "Alpha/Queue/unknown-dependent", "Alpha/Queue/unlisted-dependent"}
+    # The search hides every outstanding prerequisite, so every drawn arrow goes
+    # and no card changes colour.
+    assert_no_card_marker(after)
     assert connection_pairs(page) == set()
     page.fill("#filter", "")
-    assert_ready_signals(page, ready=READINESS_READY, marked=READINESS_MARKED)
+    assert_ready_signals(page, ready=READINESS_READY)
 
     # Needs is the one text list of a card's outstanding prerequisites: the
     # title the full catalog holds, a link when its card is displayed and plain
@@ -7052,7 +7039,7 @@ def test_prerequisite_readiness_follows_the_served_scan(open_page):
         "Alpha/Queue/zebra-dependent", "Alpha/Queue/open-dependent",
         "Alpha/Queue/twin-one", "Alpha/Queue/twin-two",
         "Alpha/Queue/hidden-dependent",
-    }, marked={"Alpha/Queue/missing-dependent"})
+    })
     assert card_facts_and_search(page) == facts
     assert card_layout(page) == layout
     assert column_tracks(page) == tracks
@@ -7067,7 +7054,7 @@ def test_prerequisite_readiness_follows_the_served_scan(open_page):
         "Alpha/Queue/zebra-dependent", "Alpha/Queue/open-dependent",
         "Alpha/Queue/twin-one", "Alpha/Queue/twin-two",
         "Alpha/Queue/hidden-dependent", "Alpha/Done/hidden-provider",
-    }, marked={"Alpha/Queue/missing-dependent"})
+    })
     page.get_by_label("Hide terminal rows", exact=True).check()
     playwright.expect(page.locator(
         '.card[data-package-path="Alpha/Done/hidden-provider"]')).to_have_count(0)
@@ -7083,10 +7070,10 @@ def test_prerequisite_readiness_waits_for_and_follows_each_scan(open_page):
     page = readiness_page(open_page, double)
     assert double.entered.wait(timeout=10)
     # The first scan is still in flight, so none is served: every declared
-    # prerequisite is outstanding, every arrow is drawn and no card is marked.
+    # prerequisite is outstanding and every arrow is drawn.
     assert page.evaluate("window.checkoutsResponses") == []
     assert connection_pairs(page) == READINESS_PLANNED
-    assert_ready_signals(page, ready=READINESS_UNDECLARED, marked=set())
+    assert_ready_signals(page, ready=READINESS_UNDECLARED)
     layout = card_layout(page)
     # No merge fact is served while the first scan is held, so every declared
     # prerequisite is outstanding and the panel reads an unknown merge state
@@ -7103,7 +7090,7 @@ def test_prerequisite_readiness_waits_for_and_follows_each_scan(open_page):
     playwright.expect(page.locator(
         f'.connection[data-source="{READINESS_MERGED_ID}"]')).to_have_count(0)
     assert connection_pairs(page) == READINESS_OUTSTANDING_PAIRS
-    assert_ready_signals(page, ready=READINESS_READY, marked=READINESS_MARKED)
+    assert_ready_signals(page, ready=READINESS_READY)
     assert card_layout(page) == layout
 
     # A failed read falls back to the state with no scan served at all.
@@ -7112,7 +7099,7 @@ def test_prerequisite_readiness_waits_for_and_follows_each_scan(open_page):
     playwright.expect(page.locator(
         f'.connection[data-source="{READINESS_MERGED_ID}"]')).to_have_count(4)
     assert connection_pairs(page) == READINESS_PLANNED
-    assert_ready_signals(page, ready=READINESS_UNDECLARED, marked=set())
+    assert_ready_signals(page, ready=READINESS_UNDECLARED)
     assert card_layout(page) == layout
 
     # A good read after the failure settles the board again.
@@ -7121,7 +7108,7 @@ def test_prerequisite_readiness_waits_for_and_follows_each_scan(open_page):
     playwright.expect(page.locator(
         f'.connection[data-source="{READINESS_MERGED_ID}"]')).to_have_count(0)
     assert connection_pairs(page) == READINESS_OUTSTANDING_PAIRS
-    assert_ready_signals(page, ready=READINESS_READY, marked=READINESS_MARKED)
+    assert_ready_signals(page, ready=READINESS_READY)
     assert card_layout(page) == layout
 
 
