@@ -670,8 +670,8 @@
 
   // One card's outstanding prerequisites: each resolved target, unless its own
   // served merge fact says it merged, and each unresolved edge.  The arrows, the
-  // ready signal, the marker and the panel's Needs all read this one filter, so
-  // neither the search nor Hide terminal rows decides whether a prerequisite is
+  // ready signal and the panel's Needs all read this one filter, so neither the
+  // search nor Hide terminal rows decides whether a prerequisite is
   // outstanding, and the board and the panel never disagree.  While no checkouts
   // document is served every declared prerequisite is outstanding.
   function outstandingPrerequisites(entry) {
@@ -1249,11 +1249,9 @@
       entry.declared.target_project !== entry.project ? entry.declared.target_project : "";
   }
 
-  // The card's start text names the ready signal for a screen reader and its
-  // marker names an outstanding prerequisite the board cannot draw; the
-  // readiness pass shows or hides the marker in place, so the card structure
-  // the Code Status line and its tests pin never changes.  The panel's Needs is
-  // the one text list of those prerequisites, so the card writes none of them.
+  // The card's start text names the ready signal for a screen reader, and the
+  // panel's Needs is the one text list of the outstanding prerequisites, so the
+  // card writes none of them.
   function cardHtml(entry) {
     const selected = selectedPath === entry.package_path;
     const changed = changeMarks.has(markKeyInDisplayed(entry));
@@ -1274,7 +1272,6 @@
         `aria-label="${text(`Target Folder: ${targetProject}`)}">${text(targetProject)}</span>` : "") +
       `<span class="card-facts">${facts}</span></span>` +
       '<span class="visually-hidden card-start-text"></span>' +
-      '<span class="card-not-drawn" hidden>Prerequisite not drawn</span>' +
       "</button>";
   }
 
@@ -1792,14 +1789,13 @@
     // search box nor Hide terminal rows decides that.  While no document is
     // served every declared prerequisite is outstanding.  The outstanding pairs
     // are the only connections the board draws, and they decide the ready
-    // signal and the marker of every rendered card below.
-    const mergeFacts = cardMergedOnMain;
+    // signal of every rendered card below.
     const open = new Map();
     const outstandingPairs = new Set();
     board.querySelectorAll(".card[data-package-path]").forEach((card) => {
       const entry = renderedEntries.get(card.dataset.packagePath);
       const outstanding = entry === undefined ? [] : outstandingPrerequisites(entry);
-      open.set(card, {entry, outstanding});
+      open.set(card, {outstanding});
       outstanding.forEach(({target}) => {
         if (target) outstandingPairs.add(`${target.package_id}>${entry.package_id}`);
       });
@@ -1807,21 +1803,11 @@
     const visibleEdges = railEdges.filter((edge) =>
       cards.has(edge.source) && cards.has(edge.dependent) &&
       outstandingPairs.has(`${edge.source}>${edge.dependent}`));
-    const drawnPairs = new Set(visibleEdges.filter((edge) => edge.drawn)
-      .map((edge) => `${edge.source}>${edge.dependent}`));
-    open.forEach(({entry, outstanding}, card) => {
+    open.forEach(({outstanding}, card) => {
       const ready = outstanding.length === 0;
       card.classList.toggle("no-incoming-arrow", ready);
       card.querySelector(".card-start-text").textContent =
         ready ? "No outstanding prerequisite." : "";
-      // One marker for the outstanding prerequisite the board does not draw,
-      // whether the target did not resolve, its card is not displayed, its
-      // edge found no lane or the card shares its Package ID.  No merge facts
-      // means no markers: the failed read is already reported once.
-      const id = entry === undefined ? undefined : entry.package_id;
-      card.querySelector(".card-not-drawn").hidden = mergeFacts === null ||
-        !outstanding.some(({target}) => !(target &&
-          drawnPairs.has(`${target.package_id}>${id}`)));
     });
     const selected = [...cards.values()].find((card) => card.dataset.packagePath === selectedPath);
     const selectedId = selected?.dataset.packageId;
