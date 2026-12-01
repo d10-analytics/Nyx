@@ -1222,7 +1222,7 @@ window's embedded web view. There is no detached daemon behind the window and
 no `nyx --setup`, `nyx --status`, or `nyx --stop` on these hosts; those options
 report that the desktop application has no lifecycle commands.
 
-The window shows only the controls that apply to its current state. The
+The controls above the board change with the state of the window. The
 workspace-root field and **Save workspace** appear only while choosing a
 workspace, and **Change workspace** is hidden while choosing.
 Hovering the status text shows it in full.
