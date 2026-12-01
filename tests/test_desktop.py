@@ -6580,42 +6580,211 @@ def _natural_height(widget):
     return widget.sizeHint().height()
 
 
-def _natural_item_height(item, window):
-    """A layout item's natural height, taken from the widgets it places."""
+def _item_kind(item):
+    """A short name for what a layout item places, for diagnostics."""
 
+    if item.widget() is not None:
+        return type(item.widget()).__name__
+    if item.layout() is not None:
+        return type(item.layout()).__name__
+    if item.spacerItem() is not None:
+        return "spacer"
+    return type(item).__name__
+
+
+def _rect_text(rect):
+    """A compact rectangle for diagnostics: position and size."""
+
+    return f"({rect.x()},{rect.y()} {rect.width()}x{rect.height()})"
+
+
+def _layout_text(layout):
+    """A layout's reported margins and spacing, for diagnostics."""
+
+    if layout is None:
+        return None
+    margins = layout.contentsMargins()
+    return (
+        f"{type(layout).__name__}(margins=({margins.left()},{margins.top()},"
+        f"{margins.right()},{margins.bottom()}) spacing={layout.spacing()})"
+    )
+
+
+def _widget_reading(widget, window):
+    """One widget's height readings, and those of the shown widgets it lays out."""
+
+    reading = {
+        "kind": type(widget).__name__,
+        "text": widget.text()[:40] if hasattr(widget, "text") else None,
+        "geometry": _rect_text(widget.geometry()),
+        "width": widget.width(),
+        "size_hint": widget.sizeHint().height(),
+        "has_hfw": widget.hasHeightForWidth(),
+        "hfw": widget.heightForWidth(widget.width()) if widget.hasHeightForWidth() else None,
+    }
+    inner = widget.layout()
+    if inner is not None:
+        reading["layout"] = _layout_text(inner)
+        reading["inner"] = [
+            _widget_reading(inner.itemAt(index).widget(), window)
+            for index in range(inner.count())
+            if inner.itemAt(index).widget() is not None
+            and inner.itemAt(index).widget().isVisibleTo(window)
+        ]
+    return reading
+
+
+def _item_reading(item, window):
+    """Every reading of one layout item's natural and applied height.
+
+    The natural height is the largest of the item's own reading (its
+    height-for-width at its applied width when it has one, otherwise its
+    size-hint height) and the reading of each shown widget it places, so a
+    wrapping row cannot be under-counted by either level.
+    """
+
+    geometry = item.geometry()
+    has_hfw = item.hasHeightForWidth()
+    hfw = item.heightForWidth(geometry.width()) if has_hfw else None
+    size_hint = item.sizeHint().height()
+    item_natural = hfw if has_hfw else size_hint
     widget = item.widget()
-    if widget is not None:
-        return _natural_height(widget)
     row = item.layout()
-    heights = [
-        _natural_height(row.itemAt(index).widget())
-        for index in range(row.count())
-        if row.itemAt(index).widget() is not None
-        and row.itemAt(index).widget().isVisibleTo(window)
-    ]
-    return max(heights, default=0)
+    children = []
+    if widget is not None:
+        children.append(widget)
+    elif row is not None:
+        children = [
+            row.itemAt(index).widget()
+            for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+            and row.itemAt(index).widget().isVisibleTo(window)
+        ]
+    child_details = [_widget_reading(child, window) for child in children]
+    child_natural = max((_natural_height(child) for child in children), default=0)
+    return {
+        "kind": _item_kind(item),
+        "geometry": geometry,
+        "size_hint": size_hint,
+        "has_hfw": has_hfw,
+        "hfw": hfw,
+        "width": geometry.width(),
+        "natural": max(item_natural, child_natural),
+        "item_natural": item_natural,
+        "child_natural": child_natural,
+        "children": child_details,
+        "row_layout": _layout_text(row),
+    }
 
 
-def _assert_board_uses_only_natural_row_heights(window, diagnostic=""):
-    """The board begins no lower than the rows above it need at their natural height."""
+def _rows_above_board(window):
+    """The central layout, the board's item, the shown items above it, and the hidden ones."""
 
     layout = window.centralWidget().layout()
     board_index = layout.indexOf(window._board)
     assert board_index >= 1
-    limit = layout.contentsMargins().top()
-    rows = 0
+    rows = []
+    hidden = []
     for index in range(board_index):
         item = layout.itemAt(index)
         widget = item.widget()
         if widget is not None and not widget.isVisibleTo(window):
+            hidden.append((index, item))
             continue
-        limit += _natural_item_height(item, window)
-        rows += 1
-    limit += layout.spacing() * rows
+        rows.append((index, item))
+    return layout, layout.itemAt(board_index), rows, hidden
+
+
+def _row_geometry_signature(window):
+    """The applied geometry and natural readings of every row and the board."""
+
+    _layout, board_item, rows, _hidden = _rows_above_board(window)
+    signature = [_rect_text(window._board.geometry()), _rect_text(board_item.geometry())]
+    for index, item in rows:
+        reading = _item_reading(item, window)
+        signature.append((index, _rect_text(reading["geometry"]), reading["natural"]))
+    return tuple(signature)
+
+
+def _settle_row_geometry(application, window, timeout=5.0):
+    """Pump events until the rows' geometry stops changing, within a deadline.
+
+    A shown window can return before its first layout pass, so a reading taken
+    at once could describe a layout that never ran.
+    """
+
+    deadline = time.monotonic() + timeout
+    _pump_native_events(application, 10)
+    previous = _row_geometry_signature(window)
+    while time.monotonic() < deadline:
+        _pump_native_events(application, 10)
+        current = _row_geometry_signature(window)
+        if current == previous:
+            return True
+        previous = current
+    return False
+
+
+def _assert_board_uses_only_natural_row_heights(application, window, diagnostic=""):
+    """The board begins no lower than the rows above it need at their natural height.
+
+    The sum starts at the top offset the layout applied (the first shown
+    row's top, which is the applied top margin) and adds the spacing the
+    layout applied between neighbouring items, because a style may lay out
+    with a margin or a per-control spacing that ``contentsMargins()`` and
+    ``spacing()`` do not report.  A box layout hands surplus height to a gap
+    only once every item has reached its maximum height, which the board never
+    does; the growth proof's unchanged top edge covers that case.  Each row is
+    also bounded on its own, so a failure names the row that took surplus
+    height.
+    """
+
+    settled = _settle_row_geometry(application, window)
+    layout, board_item, rows, hidden = _rows_above_board(window)
+    margins = layout.contentsMargins()
+    readings = [(index, _item_reading(item, window)) for index, item in rows]
+    offset = readings[0][1]["geometry"].top() if readings else margins.top()
+    tops = [reading["geometry"] for _index, reading in readings] + [board_item.geometry()]
+    gaps = [
+        following.top() - (current.top() + current.height())
+        for current, following in zip(tops, tops[1:])
+    ]
+    limit = offset + sum(reading["natural"] for _index, reading in readings) + sum(gaps)
     top = window._board.geometry().top()
+    details = "; ".join(
+        f"item {index} {reading['kind']} visible=True "
+        f"geometry={_rect_text(reading['geometry'])} "
+        f"sizeHint.height={reading['size_hint']} "
+        f"hasHeightForWidth={reading['has_hfw']} "
+        f"heightForWidth({reading['width']})={reading['hfw']} "
+        f"width={reading['width']} item_natural={reading['item_natural']} "
+        f"child_natural={reading['child_natural']} natural={reading['natural']} "
+        f"row_layout={reading['row_layout']} children={reading['children']}"
+        for index, reading in readings
+    )
+    skipped = "; ".join(
+        f"item {index} {_item_kind(item)} visible=False "
+        f"geometry={_rect_text(item.geometry())}"
+        for index, item in hidden
+    )
+    report = (
+        f"settled={settled} style={window.style().name()} "
+        f"contentsMargins=(left={margins.left()}, top={margins.top()}, "
+        f"right={margins.right()}, bottom={margins.bottom()}) "
+        f"spacing={layout.spacing()} applied_top_offset={offset} gaps={gaps} "
+        f"board_geometry={_rect_text(window._board.geometry())} "
+        f"board_item_geometry={_rect_text(board_item.geometry())} rows=[{details}] "
+        f"hidden=[{skipped}] "
+        f"{diagnostic}"
+    )
+    for index, reading in readings:
+        assert reading["geometry"].height() <= reading["natural"] + 2, (
+            f"row {index} ({reading['kind']}) is {reading['geometry'].height()} px "
+            f"tall, past its {reading['natural']} px natural height: {report}"
+        )
     assert top <= limit + 2, (
         f"the board starts at {top} px, past the {limit} px the rows above it "
-        f"need at their natural height: {diagnostic}"
+        f"need at their natural height: {report}"
     )
 
 
@@ -6739,7 +6908,7 @@ def test_required_native_first_launch_board_height_and_status_width():
     with _native_first_launch_window() as (application, window):
         labels = _workspace_root_labels(window)
         assert len(labels) == 1, labels
-        _assert_board_uses_only_natural_row_heights(window)
+        _assert_board_uses_only_natural_row_heights(application, window)
         _assert_board_takes_the_window_growth(application, window)
 
         window._set_status("Choose a workspace to begin.")
@@ -6809,7 +6978,7 @@ def test_required_native_change_workspace_save_replaces_the_rendered_board():
                 # and the rows above the board use only their natural height.
                 assert _workspace_root_labels(window) == []
                 _assert_board_uses_only_natural_row_heights(
-                    window, f"navigation={probe.describe()!r}"
+                    application, window, f"navigation={probe.describe()!r}"
                 )
                 _assert_board_takes_the_window_growth(application, window)
 
@@ -6820,7 +6989,7 @@ def test_required_native_change_workspace_save_replaces_the_rendered_board():
                 assert len(labels) == 1, labels
                 assert labels[0].buddy() is window._root
                 _assert_board_uses_only_natural_row_heights(
-                    window, f"navigation={probe.describe()!r}"
+                    application, window, f"navigation={probe.describe()!r}"
                 )
                 _assert_board_takes_the_window_growth(application, window)
 
