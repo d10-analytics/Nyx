@@ -6619,13 +6619,30 @@ def _assert_board_uses_only_natural_row_heights(window, diagnostic=""):
     )
 
 
+def _settle_window_height(application, window, height, timeout=10.0):
+    """Pump events until the window reports the height it was asked for."""
+
+    deadline = time.monotonic() + timeout
+    while window.height() != height and time.monotonic() < deadline:
+        _pump_native_events(application, 10)
+    assert window.height() == height, (
+        f"the window did not take the requested height {height}: {window.height()}"
+    )
+
+
 def _assert_board_takes_the_window_growth(application, window, growth=120):
-    """Changing the window height moves the board by the same amount."""
+    """Changing the window height moves the board by the same amount.
+
+    The window is left at the height it was found at, so a test that proves
+    this in more than one window state never accumulates growth past what the
+    screen can hold.
+    """
 
     available = window.screen().availableGeometry()
     window.move(available.topLeft())
     _pump_native_events(application)
-    target = window.height() + growth
+    original = window.height()
+    target = original + growth
     frame_extra = window.frameGeometry().height() - window.height()
     assert available.height() - frame_extra >= target, (
         "the screen cannot hold the requested window height, so the resize "
@@ -6635,12 +6652,7 @@ def _assert_board_takes_the_window_growth(application, window, growth=120):
     before_height = window._board.height()
     before_top = window._board.geometry().top()
     window.resize(window.width(), target)
-    deadline = time.monotonic() + 10.0
-    while window.height() != target and time.monotonic() < deadline:
-        _pump_native_events(application, 10)
-    assert window.height() == target, (
-        f"the window did not take the requested height {target}: {window.height()}"
-    )
+    _settle_window_height(application, window, target)
     _pump_native_events(application)
     grown = window._board.height() - before_height
     assert abs(grown - growth) <= 2, (
@@ -6649,6 +6661,14 @@ def _assert_board_takes_the_window_growth(application, window, growth=120):
     )
     assert abs(window._board.geometry().top() - before_top) <= 2, (
         "the board's top edge moved when only the window height changed"
+    )
+    window.resize(window.width(), original)
+    _settle_window_height(application, window, original)
+    _pump_native_events(application)
+    assert abs(window._board.height() - before_height) <= 2, (
+        "the window was not left at the height it was found at, so a repeated "
+        f"proof would accumulate growth: {window._board.height()} px against "
+        f"{before_height} px"
     )
 
 
@@ -6663,15 +6683,20 @@ def _workspace_root_labels(window):
 
 
 def _settled_minimum_width(application, window, timeout=5.0):
-    """The window's minimum width once the layout has processed the status."""
+    """The window's minimum width once the layout has processed the status.
+
+    It pumps before the first comparison, so a value read before the layout
+    handled the edit cannot come back as settled.
+    """
 
     deadline = time.monotonic() + timeout
     width = window.minimumSizeHint().width()
     while time.monotonic() < deadline:
-        previous, width = width, window.minimumSizeHint().width()
-        if width == previous:
-            return width
         _pump_native_events(application, 10)
+        settled = window.minimumSizeHint().width()
+        if settled == width:
+            return settled
+        width = settled
     return width
 
 
@@ -6721,7 +6746,8 @@ def test_required_native_first_launch_board_height_and_status_width():
         short_width = _settled_minimum_width(application, window)
         short_height = window._status.height()
 
-        unbroken = "C:" + "".join(f"/segment{index:03d}" for index in range(24))
+        # No separator for Qt to wrap at: the width proof needs one word.
+        unbroken = "C:" + "x" * 258
         assert len(unbroken) > 200
         window._set_status(unbroken)
         long_width = _settled_minimum_width(application, window)
