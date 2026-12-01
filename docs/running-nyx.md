@@ -1230,8 +1230,8 @@ Hovering the status text shows it in full.
 - **Change workspace** stops the current work, saves the new workspace, and
   restarts. An incomplete stop keeps the previously saved workspace and shows a
   visible **Retry** rather than mixing the two workspaces.
-- **Cancel** is available only while changing the workspace, not at the
-  first-launch chooser. It discards the replacement choice and
+- **Cancel** appears only while changing a saved workspace, and is hidden at
+  the first launch. It discards the replacement choice and
   returns to the current workspace without quitting; the current board keeps
   running and nothing is saved.
 - The recovery button appears only when there is something to recover, and

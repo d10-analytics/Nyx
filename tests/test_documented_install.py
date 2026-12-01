@@ -92,7 +92,7 @@ DESKTOP_GUIDANCE_MARKERS = (
     "**Change workspace** is hidden while choosing",
     "The recovery button appears only when there is something to recover",
     "Hovering the status text shows it in full",
-    "**Cancel** is available only while changing the workspace",
+    "**Cancel** appears only while changing a saved workspace",
     "returns to the current workspace without quitting",
     "**Close** finishes a blocked close or a board-display failure",
     # A delivered checkout collection finds git only where the helper searches,
