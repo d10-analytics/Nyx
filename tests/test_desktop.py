@@ -84,14 +84,51 @@ class _Signal:
 
 
 class _Widget:
-    def __init__(self, *_):
+    """A fake widget: enablement, explicit visibility, and its laid-out parent.
+
+    Qt keeps an explicit hidden flag apart from enablement, and a widget is
+    visible to an ancestor only while no container between them is explicitly
+    hidden.
+    """
+
+    def __init__(self, *args):
         self._enabled = True
+        self._hidden = False
+        self._parent = args[0] if args and isinstance(args[0], _Widget) else None
+        self._tooltip = ""
+        self._size_policy = None
 
     def isEnabled(self):
         return self._enabled
 
     def setEnabled(self, enabled):
         self._enabled = enabled
+
+    def setVisible(self, visible):
+        self._hidden = not visible
+
+    def isHidden(self):
+        return self._hidden
+
+    def isVisibleTo(self, ancestor):
+        widget = self
+        while widget is not None and widget is not ancestor:
+            if widget.isHidden():
+                return False
+            widget = widget._parent
+        return widget is ancestor
+
+    def setToolTip(self, text):
+        self._tooltip = text
+
+    def toolTip(self):
+        return self._tooltip
+
+    def setSizePolicy(self, horizontal, vertical):
+        self._size_policy = (horizontal, vertical)
+
+    def sizePolicy(self):
+        return self._size_policy
 
 
 class _MainWindow(_Widget):
@@ -138,8 +175,19 @@ class _LineEdit(_Widget):
 
 
 class _Label(_LineEdit):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._text = args[0] if args and isinstance(args[0], str) else ""
+        self._buddy = None
+
     def setWordWrap(self, _):
         pass
+
+    def setBuddy(self, widget):
+        self._buddy = widget
+
+    def buddy(self):
+        return self._buddy
 
 
 class _Button(_Widget):
@@ -160,17 +208,39 @@ class _Button(_Widget):
 
 
 class _Layout:
-    def __init__(self, *_):
-        pass
+    """A fake row or column that records the container it lays widgets out in.
+
+    Qt reparents every widget added to a layout to the layout's container
+    widget, which is what makes a hidden container hide its whole row.
+    """
+
+    def __init__(self, container=None):
+        self._container = container if isinstance(container, _Widget) else None
+        self._widgets = []
+        self._layouts = []
 
     def addRow(self, *_):
         pass
 
-    def addWidget(self, *_):
-        pass
+    def addWidget(self, widget, *_):
+        self._widgets.append(widget)
+        self._adopt(widget)
 
-    def addLayout(self, *_):
-        pass
+    def addLayout(self, layout):
+        self._layouts.append(layout)
+        layout._place_in(self._container)
+
+    def _place_in(self, container):
+        if container is not None:
+            self._container = container
+        for widget in self._widgets:
+            self._adopt(widget)
+        for layout in self._layouts:
+            layout._place_in(self._container)
+
+    def _adopt(self, widget):
+        if self._container is not None and isinstance(widget, _Widget):
+            widget._parent = self._container
 
 
 class _WebSignal:
@@ -395,6 +465,9 @@ def _fake_qt(observe=None):
             QLineEdit=_LineEdit,
             QMainWindow=_MainWindow,
             QPushButton=_Button,
+            QSizePolicy=SimpleNamespace(
+                Policy=SimpleNamespace(Ignored="ignored", Preferred="preferred")
+            ),
             QVBoxLayout=_Layout,
             QWidget=_Widget,
         ),
@@ -499,8 +572,12 @@ class Signal:
     def __init__(self): self.callbacks = []
     def connect(self, callback): self.callbacks.append(callback)
 class Widget:
-    def __init__(self, *args): self.enabled = True
+    def __init__(self, *args): self.enabled = True; self.tooltip = ""
     def setEnabled(self, enabled): self.enabled = enabled
+    def setVisible(self, visible): pass
+    def setToolTip(self, text): self.tooltip = text
+    def toolTip(self): return self.tooltip
+    def setSizePolicy(self, horizontal, vertical): pass
 class MainWindow(Widget):
     def setWindowTitle(self, value): pass
     def resize(self, *args): pass
@@ -515,6 +592,7 @@ class LineEdit(Widget):
     def text(self): return self.value
 class Label(LineEdit):
     def setWordWrap(self, value): pass
+    def setBuddy(self, widget): self.buddy_widget = widget
 class Button(Widget):
     def __init__(self, text="", *args): super().__init__(); self.value = text; self.clicked = Signal()
     def setText(self, value): self.value = value
@@ -564,7 +642,9 @@ class Application:
 widgets = SimpleNamespace(
     QApplication=Application, QFormLayout=Layout, QHBoxLayout=Layout,
     QLabel=Label, QLineEdit=LineEdit, QMainWindow=MainWindow,
-    QPushButton=Button, QVBoxLayout=Layout, QWidget=Widget,
+    QPushButton=Button, QSizePolicy=SimpleNamespace(
+        Policy=SimpleNamespace(Ignored="ignored", Preferred="preferred")),
+    QVBoxLayout=Layout, QWidget=Widget,
 )
 web_widgets = SimpleNamespace(QWebEngineView=WebView)
 web_core = SimpleNamespace(QWebEnginePage=WebPage, QWebEngineProfile=WebProfile,
