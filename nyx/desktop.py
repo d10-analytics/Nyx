@@ -702,6 +702,15 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
             self._root = QtWidgets.QLineEdit(self)
             self._status = QtWidgets.QLabel(self)
             self._status.setWordWrap(True)
+            # The status shares the bar with the buttons, so a long unbroken
+            # value must not claim the window's minimum width; the tooltip
+            # carries the whole text.
+            self._status.setSizePolicy(
+                QtWidgets.QSizePolicy.Policy.Ignored,
+                QtWidgets.QSizePolicy.Policy.Preferred,
+            )
+            self._root_label = QtWidgets.QLabel("Workspace root", self)
+            self._root_label.setBuddy(self._root)
             self._change = QtWidgets.QPushButton("Change workspace", self)
             self._save = QtWidgets.QPushButton("Save workspace", self)
             self._cancel = QtWidgets.QPushButton("Cancel", self)
@@ -713,19 +722,25 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
             self._cancel.clicked.connect(self._end_change)
             self._retry.clicked.connect(self._recover)
             self._quit.clicked.connect(self.close)
-            form = QtWidgets.QFormLayout()
-            form.addRow("Workspace root", self._root)
-            actions = QtWidgets.QHBoxLayout()
-            actions.addWidget(self._change)
-            actions.addWidget(self._save)
-            actions.addWidget(self._retry)
-            actions.addWidget(self._cancel)
-            actions.addWidget(self._quit)
+            # The status text and the controls that stay available form one
+            # bar row; the text takes the row's free width.  The chooser row is
+            # one container, so showing or hiding it moves the label, the field
+            # and both of its actions together.
+            bar = QtWidgets.QHBoxLayout()
+            bar.addWidget(self._status, 1)
+            bar.addWidget(self._change)
+            bar.addWidget(self._retry)
+            bar.addWidget(self._quit)
+            self._editor = QtWidgets.QWidget(self)
+            editor = QtWidgets.QHBoxLayout(self._editor)
+            editor.addWidget(self._root_label)
+            editor.addWidget(self._root, 1)
+            editor.addWidget(self._save)
+            editor.addWidget(self._cancel)
             body = QtWidgets.QWidget(self)
             layout = QtWidgets.QVBoxLayout(body)
-            layout.addWidget(self._status)
-            layout.addLayout(form)
-            layout.addLayout(actions)
+            layout.addLayout(bar)
+            layout.addWidget(self._editor)
             self._profile = self._presentation_profile()
             self._board = QtWebEngineWidgets.QWebEngineView(self)
             self._page = QtWebEngineCore.QWebEnginePage(self._profile, self._board)
@@ -735,7 +750,9 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
             )
             self._board.setPage(self._page)
             self._board.loadFinished.connect(self._board_load_finished)
-            layout.addWidget(self._board)
+            # Only the board takes the window's surplus height; the rows above
+            # keep their natural height.
+            layout.addWidget(self._board, 1)
             self.setCentralWidget(body)
             self._render()
 
@@ -812,17 +829,30 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
 
             self.close()
 
+        def _set_status(self, text: str) -> None:
+            """Write the status text and its tooltip together.
+
+            The label shares the bar with the buttons, so a value that does not
+            fit stays readable through its tooltip; writing both here keeps
+            them from drifting apart.
+            """
+
+            self._status.setText(text)
+            self._status.setToolTip(text)
+
         def _render(self) -> None:
             if self._operation is not None:
                 # The session belongs to the pool thread until the operation
-                # completes, so this reads only the window's own state.  Quit
-                # and the window close stay available to record a Quit.
+                # completes, so this reads only the window's own state and
+                # leaves every control's visibility as the settled render left
+                # it.  Quit and the window close stay available to record a
+                # Quit.
                 if self._operation == "close" or self._quit_recorded:
-                    self._status.setText(CLOSING_PROGRESS_MESSAGE)
+                    self._set_status(CLOSING_PROGRESS_MESSAGE)
                 elif self._operation == "save":
-                    self._status.setText(SAVE_PROGRESS_MESSAGE)
+                    self._set_status(SAVE_PROGRESS_MESSAGE)
                 else:
-                    self._status.setText(RETRY_PROGRESS_MESSAGE)
+                    self._set_status(RETRY_PROGRESS_MESSAGE)
                 self._root.setEnabled(False)
                 self._change.setEnabled(False)
                 self._save.setEnabled(False)
@@ -836,11 +866,11 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 # pending error (a rejected choice or a blocked workspace
                 # change) predates the failure and must not explain it.
                 if snapshot.status == "shutdown_blocked":
-                    self._status.setText(
+                    self._set_status(
                         self._session.pending_error or BOARD_FAILURE_MESSAGE
                     )
                 else:
-                    self._status.setText(BOARD_FAILURE_MESSAGE)
+                    self._set_status(BOARD_FAILURE_MESSAGE)
                 self._root.setEnabled(False)
                 self._change.setEnabled(False)
                 self._save.setEnabled(False)
@@ -851,11 +881,11 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 if not self._changing:
                     self._root.setText(str(snapshot.configuration.specification_root))
                 if self._session.pending_error is not None:
-                    self._status.setText(self._session.pending_error)
+                    self._set_status(self._session.pending_error)
                 elif self._changing:
-                    self._status.setText("Choose a replacement workspace.")
+                    self._set_status("Choose a replacement workspace.")
                 else:
-                    self._status.setText(
+                    self._set_status(
                         f"Workspace: {snapshot.configuration.specification_root}"
                     )
                 self._root.setEnabled(self._changing)
@@ -864,7 +894,7 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 self._cancel.setEnabled(self._changing)
             elif snapshot.status == "not_configured":
                 self._changing = True
-                self._status.setText(
+                self._set_status(
                     self._session.pending_error or "Choose a workspace to begin."
                 )
                 self._root.setEnabled(True)
@@ -872,7 +902,7 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 self._save.setEnabled(True)
                 self._cancel.setEnabled(False)
             elif snapshot.status == "switch_blocked":
-                self._status.setText(
+                self._set_status(
                     self._session.pending_error
                     or "Workspace change is waiting for runtime cleanup."
                 )
@@ -881,7 +911,7 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 self._save.setEnabled(False)
                 self._cancel.setEnabled(False)
             else:
-                self._status.setText(
+                self._set_status(
                     self._session.pending_error
                     or snapshot.diagnostic
                     or "Workspace configuration is unavailable."
@@ -913,6 +943,27 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
             action = self._recovery_action()
             self._retry.setText("Retry" if action is None else action[0])
             self._retry.setEnabled(action is not None)
+            self._render_visibility(action)
+
+        def _render_visibility(self, action: tuple[str, Any] | None) -> None:
+            """Show only the controls this settled screen can use.
+
+            Every exit from the settled render comes through the recovery
+            render, so this runs after the status branches have set their flags
+            and reads the state they left.  The in-flight branch never reaches
+            it, which keeps the screen still while an operation owns the
+            session.
+            """
+
+            editor_shown = self._changing and not self._board_failed
+            # Cancel applies exactly where the settled render enables it: a
+            # saved workspace is being replaced.
+            configured = self._session.snapshot.status == "configured"
+            self._editor.setVisible(editor_shown)
+            self._change.setVisible(not editor_shown)
+            self._cancel.setVisible(editor_shown and configured)
+            self._retry.setVisible(action is not None)
+            self._quit.setVisible(True)
 
         def _recover(self) -> None:
             if self._operation is not None:
@@ -968,9 +1019,10 @@ def _build_window(qt: dict[str, Any], session: DesktopSession) -> Any:
                 self._render()
                 raise error
             if outcome.kind != "close":
-                if error is not None:
-                    self._status.setText(str(error))
-                else:
+                # The settled render below writes the status the session now
+                # reports, so a bounded error's own text never reaches the
+                # screen and must not be written here.
+                if error is None:
                     self._changing = False
                 self._open_replaced_board()
             if quit_recorded:

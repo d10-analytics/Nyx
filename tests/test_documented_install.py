@@ -86,7 +86,13 @@ DESKTOP_GUIDANCE_MARKERS = (
     "Quit",
     "already open",
     "Retry",
-    "**Cancel** is available only while changing the workspace",
+    # Which controls the window shows in each state, and where a clipped
+    # status stays readable; the desktop section states all four.
+    "workspace-root field and **Save workspace** appear only while choosing",
+    "**Change workspace** is hidden while choosing",
+    "The recovery button appears only when there is something to recover",
+    "Hovering the status text shows it in full",
+    "**Cancel** appears only while changing a saved workspace",
     "returns to the current workspace without quitting",
     "**Close** finishes a blocked close or a board-display failure",
     # A delivered checkout collection finds git only where the helper searches,

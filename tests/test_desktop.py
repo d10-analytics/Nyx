@@ -84,14 +84,51 @@ class _Signal:
 
 
 class _Widget:
-    def __init__(self, *_):
+    """A fake widget: enablement, explicit visibility, and its laid-out parent.
+
+    Qt keeps an explicit hidden flag apart from enablement, and a widget is
+    visible to an ancestor only while no container between them is explicitly
+    hidden.
+    """
+
+    def __init__(self, *args):
         self._enabled = True
+        self._hidden = False
+        self._parent = args[0] if args and isinstance(args[0], _Widget) else None
+        self._tooltip = ""
+        self._size_policy = None
 
     def isEnabled(self):
         return self._enabled
 
     def setEnabled(self, enabled):
         self._enabled = enabled
+
+    def setVisible(self, visible):
+        self._hidden = not visible
+
+    def isHidden(self):
+        return self._hidden
+
+    def isVisibleTo(self, ancestor):
+        widget = self
+        while widget is not None and widget is not ancestor:
+            if widget.isHidden():
+                return False
+            widget = widget._parent
+        return widget is ancestor
+
+    def setToolTip(self, text):
+        self._tooltip = text
+
+    def toolTip(self):
+        return self._tooltip
+
+    def setSizePolicy(self, horizontal, vertical):
+        self._size_policy = (horizontal, vertical)
+
+    def sizePolicy(self):
+        return self._size_policy
 
 
 class _MainWindow(_Widget):
@@ -138,8 +175,19 @@ class _LineEdit(_Widget):
 
 
 class _Label(_LineEdit):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._text = args[0] if args and isinstance(args[0], str) else ""
+        self._buddy = None
+
     def setWordWrap(self, _):
         pass
+
+    def setBuddy(self, widget):
+        self._buddy = widget
+
+    def buddy(self):
+        return self._buddy
 
 
 class _Button(_Widget):
@@ -160,17 +208,36 @@ class _Button(_Widget):
 
 
 class _Layout:
-    def __init__(self, *_):
-        pass
+    """A fake row or column that records the container it lays widgets out in.
 
-    def addRow(self, *_):
-        pass
+    Qt reparents every widget added to a layout to the layout's container
+    widget, which is what makes a hidden container hide its whole row.
+    """
 
-    def addWidget(self, *_):
-        pass
+    def __init__(self, container=None):
+        self._container = container if isinstance(container, _Widget) else None
+        self._widgets = []
+        self._layouts = []
 
-    def addLayout(self, *_):
-        pass
+    def addWidget(self, widget, *_):
+        self._widgets.append(widget)
+        self._adopt(widget)
+
+    def addLayout(self, layout):
+        self._layouts.append(layout)
+        layout._place_in(self._container)
+
+    def _place_in(self, container):
+        if container is not None:
+            self._container = container
+        for widget in self._widgets:
+            self._adopt(widget)
+        for layout in self._layouts:
+            layout._place_in(self._container)
+
+    def _adopt(self, widget):
+        if self._container is not None and isinstance(widget, _Widget):
+            widget._parent = self._container
 
 
 class _WebSignal:
@@ -389,12 +456,14 @@ def _fake_qt(observe=None):
             Signal=lambda *types: _SignalDescriptor(events, *types),
         ),
         "QtWidgets": SimpleNamespace(
-            QFormLayout=_Layout,
             QHBoxLayout=_Layout,
             QLabel=_Label,
             QLineEdit=_LineEdit,
             QMainWindow=_MainWindow,
             QPushButton=_Button,
+            QSizePolicy=SimpleNamespace(
+                Policy=SimpleNamespace(Ignored="ignored", Preferred="preferred")
+            ),
             QVBoxLayout=_Layout,
             QWidget=_Widget,
         ),
@@ -499,8 +568,12 @@ class Signal:
     def __init__(self): self.callbacks = []
     def connect(self, callback): self.callbacks.append(callback)
 class Widget:
-    def __init__(self, *args): self.enabled = True
+    def __init__(self, *args): self.enabled = True; self.tooltip = ""
     def setEnabled(self, enabled): self.enabled = enabled
+    def setVisible(self, visible): pass
+    def setToolTip(self, text): self.tooltip = text
+    def toolTip(self): return self.tooltip
+    def setSizePolicy(self, horizontal, vertical): pass
 class MainWindow(Widget):
     def setWindowTitle(self, value): pass
     def resize(self, *args): pass
@@ -515,13 +588,13 @@ class LineEdit(Widget):
     def text(self): return self.value
 class Label(LineEdit):
     def setWordWrap(self, value): pass
+    def setBuddy(self, widget): self.buddy_widget = widget
 class Button(Widget):
     def __init__(self, text="", *args): super().__init__(); self.value = text; self.clicked = Signal()
     def setText(self, value): self.value = value
     def text(self): return self.value
 class Layout:
     def __init__(self, *args): pass
-    def addRow(self, *args): pass
     def addWidget(self, *args): pass
     def addLayout(self, *args): pass
 class WebProfile:
@@ -562,9 +635,11 @@ class Application:
         while True: time.sleep(1)
 
 widgets = SimpleNamespace(
-    QApplication=Application, QFormLayout=Layout, QHBoxLayout=Layout,
+    QApplication=Application, QHBoxLayout=Layout,
     QLabel=Label, QLineEdit=LineEdit, QMainWindow=MainWindow,
-    QPushButton=Button, QVBoxLayout=Layout, QWidget=Widget,
+    QPushButton=Button, QSizePolicy=SimpleNamespace(
+        Policy=SimpleNamespace(Ignored="ignored", Preferred="preferred")),
+    QVBoxLayout=Layout, QWidget=Widget,
 )
 web_widgets = SimpleNamespace(QWebEngineView=WebView)
 web_core = SimpleNamespace(QWebEnginePage=WebPage, QWebEngineProfile=WebProfile,
@@ -805,6 +880,9 @@ def test_first_launch_save_starts_admitted_runtime_and_opens_board():
             session = desktop.DesktopSession()
             window = desktop._build_window(_fake_qt(), session)
             assert window._page.settings().attributes == [(3, True)]
+            # First launch is the chooser: the field and its Save, with no
+            # replacement to cancel and no Change workspace beside them.
+            assert _shown_from(_window_controls(window)) == _FIRST_LAUNCH_SHOWN
 
             window._root.setText(str(workspace))
             window._save.click()
@@ -816,6 +894,8 @@ def test_first_launch_save_starts_admitted_runtime_and_opens_board():
             assert created[0].catalog_admitted
             assert [kind for kind, _url, _runtime in window._board.navigations] == ["setUrl"]
             assert window._board.url() == "http://127.0.0.1:45123/"
+            # A saved workspace leaves the bar; the chooser row is gone.
+            assert _shown_from(_window_controls(window)) == _BAR_SHOWN
 
             window._quit.click()
             assert created[0].shutdown_calls == 1
@@ -873,6 +953,14 @@ def test_first_launch_save_runtime_failure_preserves_selection_and_retries_board
             assert session.runtime is None
             assert window._board.url() is None
             assert window._retry.isEnabled()
+            # The blocked save keeps the attempted chooser row in view, still
+            # disabled, with the recovery button beside it.
+            assert _shown_from(_window_controls(window)) == {
+                **_FIRST_LAUNCH_SHOWN,
+                "retry_shown": True,
+            }
+            assert not window._root.isEnabled()
+            assert not window._save.isEnabled()
 
             window._retry.click()
 
@@ -881,6 +969,8 @@ def test_first_launch_save_runtime_failure_preserves_selection_and_retries_board
             assert created[1].catalog_admitted
             assert [kind for kind, _url, _runtime in window._board.navigations] == ["setUrl"]
             assert window._board.url() == "http://127.0.0.1:45123/"
+            # The successful retry settles on the bar.
+            assert _shown_from(_window_controls(window)) == _BAR_SHOWN
             window._quit.click()
 
 
@@ -2493,12 +2583,16 @@ def test_cancel_after_change_keeps_the_current_workspace_and_clears_the_chooser_
 
             window._change.click()
             assert window._cancel.isEnabled()
+            assert _shown_from(_window_controls(window)) == _CHANGING_SHOWN
             if failed_save:
                 window._root.setText(str(root / "missing"))
                 window._save.click()
                 assert session.snapshot.status == "configured"
                 assert session.pending_error == "Nyx workspace could not be validated"
                 assert window._status.text() == "Nyx workspace could not be validated"
+                # A rejected save keeps the whole chooser row, still enabled.
+                assert _shown_from(_window_controls(window)) == _CHANGING_SHOWN
+                assert window._root.isEnabled() and window._save.isEnabled()
                 assert window._cancel.isEnabled()
             else:
                 window._root.setText(str(root / "not-saved"))
@@ -2519,6 +2613,8 @@ def test_cancel_after_change_keeps_the_current_workspace_and_clears_the_chooser_
             assert not window._save.isEnabled()
             assert not window._cancel.isEnabled()
             assert not window._root.isEnabled()
+            # Cancel returns to the bar: the whole chooser row is hidden.
+            assert _shown_from(_window_controls(window)) == _BAR_SHOWN
             assert len(window._board.navigations) == 1
 
             window._quit.click()
@@ -2551,18 +2647,54 @@ def test_first_run_cancel_is_disabled_and_quit_releases_claims_without_configura
             assert NativeClaim.probe(paths.runtime_directory / "recovery.lock") == "free"
 
 
+def test_startup_recovery_without_configuration_retries_into_the_chooser():
+    """A recovered start with nothing saved renders through the status branches."""
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = _home(root)
+        with _home_patches(home)[0]:
+            paths = state.state_paths(create=True)
+            former_worker = NativeClaim(paths.runtime_directory / "recovery.lock")
+            assert former_worker.acquire(blocking=False)
+            session = desktop.DesktopSession()
+            assert session.snapshot.status == "recovery_blocked"
+            window = desktop._build_window(_fake_qt(), session)
+            window.show()
+            try:
+                # Nothing can be edited yet: the bar and its Retry only.
+                assert _shown_from(_window_controls(window)) == _RECOVERY_BAR_SHOWN
+                assert window._retry.text() == "Retry"
+
+                former_worker.close()
+                window._retry.click()
+
+                # The recovery retry settles on ``not_configured``, and that
+                # branch turns the chooser row on after the completion cleared
+                # the flag, so visibility follows the status branch.
+                assert session.snapshot.status == "not_configured"
+                assert window._changing
+                assert _shown_from(_window_controls(window)) == _FIRST_LAUNCH_SHOWN
+                assert window._status.text() == "Choose a workspace to begin."
+            finally:
+                former_worker.close()
+                session.close()
+            assert not session.claims.held
+            assert not paths.config_file.exists()
+
+
 _RECOVERY_STATES = {
-    # state: (label, enabled, session method a click runs, or None)
-    "board_failed_shutdown_blocked": ("Close", True, "close"),
-    "switch_blocked": ("Retry", True, "retry_workspace_switch"),
-    "unverified_commit": ("Retry", True, "retry_workspace_switch"),
-    "runtime_blocked": ("Retry", True, "retry_runtime"),
-    "runtime_port_unavailable": ("Retry", True, "retry_runtime"),
-    "recovery_blocked": ("Retry", True, "retry_runtime"),
-    "shutdown_blocked": ("Close", True, "close"),
-    "configured": ("Retry", False, None),
-    "not_configured": ("Retry", False, None),
-    "unavailable": ("Retry", False, None),
+    # state: (label, enabled, session method a click runs, or None, chooser row shown)
+    "board_failed_shutdown_blocked": ("Close", True, "close", False),
+    "switch_blocked": ("Retry", True, "retry_workspace_switch", True),
+    "unverified_commit": ("Retry", True, "retry_workspace_switch", True),
+    "runtime_blocked": ("Retry", True, "retry_runtime", False),
+    "runtime_port_unavailable": ("Retry", True, "retry_runtime", False),
+    "recovery_blocked": ("Retry", True, "retry_runtime", False),
+    "shutdown_blocked": ("Close", True, "close", False),
+    "configured": ("Retry", False, None, False),
+    "not_configured": ("Retry", False, None, True),
+    "unavailable": ("Retry", False, None, False),
 }
 _SPIED_SESSION_METHODS = ("retry_workspace_switch", "retry_runtime", "revalidate", "close")
 
@@ -2570,7 +2702,7 @@ _SPIED_SESSION_METHODS = ("retry_workspace_switch", "retry_runtime", "revalidate
 @pytest.mark.parametrize("state_name", list(_RECOVERY_STATES))
 def test_recovery_button_label_enablement_and_action_agree_with_cancel_disabled(state_name):
     assert desktop.BOARD_FAILURE_MESSAGE == "Nyx board could not be displayed; choose Close"
-    label, enabled, method = _RECOVERY_STATES[state_name]
+    label, enabled, method, chooser_shown = _RECOVERY_STATES[state_name]
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         home = _home(root)
@@ -2657,24 +2789,35 @@ def test_recovery_button_label_enablement_and_action_agree_with_cancel_disabled(
             assert not window._cancel.isEnabled()
             assert window._visible
             assert session.claims.held or state_name == "recovery_blocked"
+            # The recovery button appears exactly when this row has an action,
+            # Quit always stays, and the chooser row appears only for the rows
+            # that can still be edited.
+            assert _shown_from(_window_controls(window)) == {
+                **_BAR_SHOWN,
+                "retry_shown": enabled,
+                "root_shown": chooser_shown,
+                "save_shown": chooser_shown,
+                "change_shown": not chooser_shown,
+            }
 
-            with contextlib.ExitStack() as stack:
-                spies = {
-                    name: stack.enter_context(
-                        patch.object(session, name, wraps=getattr(session, name))
-                    )
-                    for name in _SPIED_SESSION_METHODS
-                }
-                window._retry.click()
-                for name, spy in spies.items():
-                    if name == method:
-                        expected_calls = 1
-                    elif name == "revalidate" and method == "retry_workspace_switch":
-                        # Retrying a switch re-reads the configuration itself.
-                        expected_calls = 1
-                    else:
-                        expected_calls = 0
-                    assert spy.call_count == expected_calls, (name, spy.call_count)
+            if enabled:
+                with contextlib.ExitStack() as stack:
+                    spies = {
+                        name: stack.enter_context(
+                            patch.object(session, name, wraps=getattr(session, name))
+                        )
+                        for name in _SPIED_SESSION_METHODS
+                    }
+                    window._retry.click()
+                    for name, spy in spies.items():
+                        if name == method:
+                            expected_calls = 1
+                        elif name == "revalidate" and method == "retry_workspace_switch":
+                            # Retrying a switch re-reads the configuration itself.
+                            expected_calls = 1
+                        else:
+                            expected_calls = 0
+                        assert spy.call_count == expected_calls, (name, spy.call_count)
 
             if method == "close":
                 # Shutdown is still blocked, so the window stays and offers Close again.
@@ -2709,11 +2852,14 @@ def test_board_failure_during_change_disables_cancel_and_offers_close():
             assert window._open_board()
             window._change.click()
             assert window._cancel.isEnabled()
+            assert _shown_from(_window_controls(window)) == _CHANGING_SHOWN
 
             admitted = session.runtime
             window._board.loadFinished.emit(False)
 
             assert window._board_failed
+            # The failure screen is the bar alone: the chooser row goes away
+            # and Change workspace comes back, disabled.
             _assert_board_failure_screen(window, session, admitted)
 
             control["shutdown"] = False
@@ -2746,6 +2892,7 @@ def _assert_board_failure_screen(window, session, admitted, diagnostic=""):
         "cancel": False,
         "retry": True,
         "quit": True,
+        **_RECOVERY_BAR_SHOWN,
         "visible": True,
         "board_failed": True,
         "claims_held": True,
@@ -2766,6 +2913,7 @@ def _assert_blocked_close_retry(window, session):
     assert window._status.text() == "Nyx workers are still stopping; retry Close"
     assert window._retry.text() == "Close"
     assert window._retry.isEnabled()
+    assert _shown_from(_window_controls(window)) == _RECOVERY_BAR_SHOWN
 
 
 def test_board_failure_after_a_rejected_save_shows_the_failure_not_the_rejection():
@@ -2877,6 +3025,7 @@ def _assert_healthy_board_screen(window, session, admitted, specification_root, 
         "cancel": False,
         "retry": False,
         "quit": True,
+        **_BAR_SHOWN,
         "visible": True,
         "board_failed": False,
         "claims_held": True,
@@ -2924,6 +3073,49 @@ def test_successful_board_load_clears_the_failure_screen_without_renavigating():
                 window._board.loadFinished.emit(False)
                 _assert_board_failure_screen(window, session, admitted)
                 assert window._board_failed
+            finally:
+                session.close()
+            assert not session.claims.held
+
+
+def test_successful_board_load_after_a_failure_during_a_change_restores_the_chooser():
+    """A recovered board returns to the workspace change that was under way."""
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = _home(root)
+        first = _workspace(root, "first")
+        instances = []
+        with _home_patches(home)[0], patch.object(
+            desktop, "ApplicationRuntime", _replaceable_runtime_type(instances)
+        ):
+            state.setup(first)
+            session = desktop.DesktopSession()
+            session.start_runtime()
+            admitted = session.runtime
+            window = desktop._build_window(_fake_qt(), session)
+            window.show()
+            try:
+                assert window._open_board()
+                window._change.click()
+                assert _shown_from(_window_controls(window)) == _CHANGING_SHOWN
+
+                window._board.loadFinished.emit(False)
+                _assert_board_failure_screen(window, session, admitted)
+                # The change is still in progress behind the failure screen.
+                assert window._changing
+                assert session.snapshot.status == "configured"
+
+                window._board.loadFinished.emit(True)
+                assert not window._board_failed
+                assert window._status.text() == "Choose a replacement workspace."
+                assert _shown_from(_window_controls(window)) == _CHANGING_SHOWN
+                # The restored chooser row still edits the running workspace.
+                assert window._root.text() == str(first.resolve())
+                assert window._save.isEnabled()
+                assert window._cancel.isEnabled()
+                assert window._change.isEnabled() is False
+                assert len(window._board.navigations) == 1
             finally:
                 session.close()
             assert not session.claims.held
@@ -3078,8 +3270,16 @@ _LIFECYCLE_METHODS = ("close", "choose_workspace", "retry_workspace_switch", "re
 
 
 def _window_controls(window):
-    """The visible status, recovery label, and every control's enablement."""
+    """The visible status, recovery label, and every control's shown and enabled state.
 
+    Shown state comes from ``isVisibleTo``, which works on fake and real
+    windows; ``visible`` keeps meaning the window itself.  The status tooltip
+    must repeat its text, because that is where a clipped value stays readable.
+    """
+
+    assert window._status.toolTip() == window._status.text(), (
+        "the status tooltip must repeat the full status text"
+    )
     return {
         "status": window._status.text(),
         "retry_label": window._retry.text(),
@@ -3089,8 +3289,69 @@ def _window_controls(window):
         "cancel": window._cancel.isEnabled(),
         "retry": window._retry.isEnabled(),
         "quit": window._quit.isEnabled(),
+        **_shown_controls(window),
         "visible": _window_visible(window),
     }
+
+
+_SHOWN_KEYS = (
+    "root_shown",
+    "change_shown",
+    "save_shown",
+    "cancel_shown",
+    "retry_shown",
+    "quit_shown",
+)
+
+
+def _shown_controls(window):
+    """Each control's shown state, the way Qt answers it on a real window."""
+
+    return {
+        "root_shown": window._root.isVisibleTo(window),
+        "change_shown": window._change.isVisibleTo(window),
+        "save_shown": window._save.isVisibleTo(window),
+        "cancel_shown": window._cancel.isVisibleTo(window),
+        "retry_shown": window._retry.isVisibleTo(window),
+        "quit_shown": window._quit.isVisibleTo(window),
+    }
+
+
+def _shown_from(snapshot):
+    """The shown-state part of a snapshot taken by :func:`_window_controls`."""
+
+    return {key: snapshot[key] for key in _SHOWN_KEYS}
+
+
+# The first-launch chooser: the field and its Save, no replacement to cancel.
+_FIRST_LAUNCH_SHOWN = {
+    "root_shown": True,
+    "change_shown": False,
+    "save_shown": True,
+    "cancel_shown": False,
+    "retry_shown": False,
+    "quit_shown": True,
+}
+# Replacing a saved workspace: the whole chooser row, including Cancel.
+_CHANGING_SHOWN = {
+    "root_shown": True,
+    "change_shown": False,
+    "save_shown": True,
+    "cancel_shown": True,
+    "retry_shown": False,
+    "quit_shown": True,
+}
+# The bar alone, with nothing to recover.
+_BAR_SHOWN = {
+    "root_shown": False,
+    "change_shown": True,
+    "save_shown": False,
+    "cancel_shown": False,
+    "retry_shown": False,
+    "quit_shown": True,
+}
+# The bar with a recovery action beside Change workspace.
+_RECOVERY_BAR_SHOWN = {**_BAR_SHOWN, "retry_shown": True}
 
 
 def _window_visible(window):
@@ -3103,8 +3364,12 @@ _SAVE_PROGRESS = "Changing workspace; restarting Nyx work"
 _RETRY_PROGRESS = "Retrying; waiting for Nyx work"
 
 
-def _progress_controls(status, retry_label, *, visible=True):
-    """The in-flight screen: progress text, racing actions off, Quit on."""
+def _progress_controls(status, retry_label, *, before, visible=True):
+    """The in-flight screen: progress text, racing actions off, Quit on.
+
+    An operation in flight changes no visibility, so the shown state is the one
+    the snapshot taken just before the triggering click recorded.
+    """
 
     return {
         "status": status,
@@ -3115,6 +3380,7 @@ def _progress_controls(status, retry_label, *, visible=True):
         "cancel": False,
         "retry": False,
         "quit": True,
+        **_shown_from(before),
         "visible": visible,
     }
 
@@ -3430,7 +3696,9 @@ def test_unexpected_lifecycle_failure_renders_the_current_state_and_reopens_acti
                 assert pool.submissions == 1
                 assert session.pending_error == "Nyx workspace could not be validated"
                 in_flight = _window_controls(window)
-                assert in_flight == _progress_controls(_SAVE_PROGRESS, before["retry_label"])
+                assert in_flight == _progress_controls(
+                    _SAVE_PROGRESS, before["retry_label"], before=before
+                )
                 window._save.clicked.emit()
                 assert pool.submissions == 1
                 assert _window_controls(window) == in_flight
@@ -3700,17 +3968,20 @@ def test_held_operation_shows_its_progress_and_reaches_only_request_quit(case):
                     assert session.snapshot.status == "runtime_blocked"
                     trigger, progress = window._retry, _RETRY_PROGRESS
                 label = window._retry.text()
+                before = _window_controls(window)
 
                 pool.hold = True
                 trigger.click()
                 held = recorder.mark()
                 assert pool.submissions == 1
-                assert _window_controls(window) == _progress_controls(progress, label)
+                assert _window_controls(window) == _progress_controls(
+                    progress, label, before=before
+                )
                 if case.endswith("_then_quit"):
                     window._quit.click()
                     assert pool.submissions == 1
                     assert _window_controls(window) == _progress_controls(
-                        _CLOSING_PROGRESS, label
+                        _CLOSING_PROGRESS, label, before=before
                     )
                     expected_names = ["request_quit"]
                 else:
@@ -6298,6 +6569,380 @@ def _wait_for_board_titles(application, page, titles, timeout: float = 60.0, pro
     )
 
 
+def _natural_height(widget):
+    """A widget's natural height: its height-for-width, else its size hint.
+
+    It is never the widget's current height, which a stretched item inflates.
+    """
+
+    if widget.hasHeightForWidth():
+        return widget.heightForWidth(widget.width())
+    return widget.sizeHint().height()
+
+
+def _item_kind(item):
+    """A short name for what a layout item places, for diagnostics."""
+
+    if item.widget() is not None:
+        return type(item.widget()).__name__
+    if item.layout() is not None:
+        return type(item.layout()).__name__
+    if item.spacerItem() is not None:
+        return "spacer"
+    return type(item).__name__
+
+
+def _rect_text(rect):
+    """A compact rectangle for diagnostics: position and size."""
+
+    return f"({rect.x()},{rect.y()} {rect.width()}x{rect.height()})"
+
+
+def _layout_text(layout):
+    """A layout's reported margins and spacing, for diagnostics."""
+
+    if layout is None:
+        return None
+    margins = layout.contentsMargins()
+    return (
+        f"{type(layout).__name__}(margins=({margins.left()},{margins.top()},"
+        f"{margins.right()},{margins.bottom()}) spacing={layout.spacing()})"
+    )
+
+
+def _widget_reading(widget, window):
+    """One widget's height readings, and those of the shown widgets it lays out."""
+
+    reading = {
+        "kind": type(widget).__name__,
+        "text": widget.text()[:40] if hasattr(widget, "text") else None,
+        "geometry": _rect_text(widget.geometry()),
+        "width": widget.width(),
+        "size_hint": widget.sizeHint().height(),
+        "has_hfw": widget.hasHeightForWidth(),
+        "hfw": widget.heightForWidth(widget.width()) if widget.hasHeightForWidth() else None,
+    }
+    inner = widget.layout()
+    if inner is not None:
+        reading["layout"] = _layout_text(inner)
+        reading["inner"] = [
+            _widget_reading(inner.itemAt(index).widget(), window)
+            for index in range(inner.count())
+            if inner.itemAt(index).widget() is not None
+            and inner.itemAt(index).widget().isVisibleTo(window)
+        ]
+    return reading
+
+
+def _item_reading(item, window):
+    """Every reading of one layout item's natural and applied height.
+
+    The natural height is the largest of the item's own reading (its
+    height-for-width at its applied width when it has one, otherwise its
+    size-hint height) and the reading of each shown widget it places, so a
+    wrapping row cannot be under-counted by either level.
+    """
+
+    geometry = item.geometry()
+    has_hfw = item.hasHeightForWidth()
+    hfw = item.heightForWidth(geometry.width()) if has_hfw else None
+    size_hint = item.sizeHint().height()
+    item_natural = hfw if has_hfw else size_hint
+    widget = item.widget()
+    row = item.layout()
+    children = []
+    if widget is not None:
+        children.append(widget)
+    elif row is not None:
+        children = [
+            row.itemAt(index).widget()
+            for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+            and row.itemAt(index).widget().isVisibleTo(window)
+        ]
+    child_details = [_widget_reading(child, window) for child in children]
+    child_natural = max((_natural_height(child) for child in children), default=0)
+    return {
+        "kind": _item_kind(item),
+        "geometry": geometry,
+        "size_hint": size_hint,
+        "has_hfw": has_hfw,
+        "hfw": hfw,
+        "width": geometry.width(),
+        "natural": max(item_natural, child_natural),
+        "item_natural": item_natural,
+        "child_natural": child_natural,
+        "children": child_details,
+        "row_layout": _layout_text(row),
+    }
+
+
+def _rows_above_board(window):
+    """The central layout, the board's item, the shown items above it, and the hidden ones."""
+
+    layout = window.centralWidget().layout()
+    board_index = layout.indexOf(window._board)
+    assert board_index >= 1
+    rows = []
+    hidden = []
+    for index in range(board_index):
+        item = layout.itemAt(index)
+        widget = item.widget()
+        if widget is not None and not widget.isVisibleTo(window):
+            hidden.append((index, item))
+            continue
+        rows.append((index, item))
+    return layout, layout.itemAt(board_index), rows, hidden
+
+
+def _row_geometry_signature(window):
+    """The applied geometry and natural readings of every row and the board."""
+
+    _layout, board_item, rows, _hidden = _rows_above_board(window)
+    signature = [_rect_text(window._board.geometry()), _rect_text(board_item.geometry())]
+    for index, item in rows:
+        reading = _item_reading(item, window)
+        signature.append((index, _rect_text(reading["geometry"]), reading["natural"]))
+    return tuple(signature)
+
+
+def _settle_row_geometry(application, window, timeout=5.0):
+    """Pump events until the rows' geometry stops changing, within a deadline.
+
+    A shown window can return before its first layout pass, so a reading taken
+    at once could describe a layout that never ran.
+    """
+
+    deadline = time.monotonic() + timeout
+    _pump_native_events(application, 10)
+    previous = _row_geometry_signature(window)
+    while time.monotonic() < deadline:
+        _pump_native_events(application, 10)
+        current = _row_geometry_signature(window)
+        if current == previous:
+            return True
+        previous = current
+    return False
+
+
+def _assert_board_uses_only_natural_row_heights(application, window, diagnostic=""):
+    """The board begins no lower than the rows above it need at their natural height.
+
+    The sum starts at the top offset the layout applied (the first shown
+    row's top, which is the applied top margin) and adds the spacing the
+    layout applied between neighbouring items, because a style may lay out
+    with a margin or a per-control spacing that ``contentsMargins()`` and
+    ``spacing()`` do not report.  A box layout hands surplus height to a gap
+    only once every item has reached its maximum height, which the board never
+    does; the growth proof's unchanged top edge covers that case.  Each row is
+    also bounded on its own, so a failure names the row that took surplus
+    height.
+    """
+
+    settled = _settle_row_geometry(application, window)
+    layout, board_item, rows, hidden = _rows_above_board(window)
+    margins = layout.contentsMargins()
+    readings = [(index, _item_reading(item, window)) for index, item in rows]
+    offset = readings[0][1]["geometry"].top() if readings else margins.top()
+    tops = [reading["geometry"] for _index, reading in readings] + [board_item.geometry()]
+    gaps = [
+        following.top() - (current.top() + current.height())
+        for current, following in zip(tops, tops[1:])
+    ]
+    limit = offset + sum(reading["natural"] for _index, reading in readings) + sum(gaps)
+    top = window._board.geometry().top()
+    details = "; ".join(
+        f"item {index} {reading['kind']} visible=True "
+        f"geometry={_rect_text(reading['geometry'])} "
+        f"sizeHint.height={reading['size_hint']} "
+        f"hasHeightForWidth={reading['has_hfw']} "
+        f"heightForWidth({reading['width']})={reading['hfw']} "
+        f"width={reading['width']} item_natural={reading['item_natural']} "
+        f"child_natural={reading['child_natural']} natural={reading['natural']} "
+        f"row_layout={reading['row_layout']} children={reading['children']}"
+        for index, reading in readings
+    )
+    skipped = "; ".join(
+        f"item {index} {_item_kind(item)} visible=False "
+        f"geometry={_rect_text(item.geometry())}"
+        for index, item in hidden
+    )
+    report = (
+        f"settled={settled} style={window.style().name()} "
+        f"contentsMargins=(left={margins.left()}, top={margins.top()}, "
+        f"right={margins.right()}, bottom={margins.bottom()}) "
+        f"spacing={layout.spacing()} applied_top_offset={offset} gaps={gaps} "
+        f"board_geometry={_rect_text(window._board.geometry())} "
+        f"board_item_geometry={_rect_text(board_item.geometry())} rows=[{details}] "
+        f"hidden=[{skipped}] "
+        f"{diagnostic}"
+    )
+    for index, reading in readings:
+        assert reading["geometry"].height() <= reading["natural"] + 2, (
+            f"row {index} ({reading['kind']}) is {reading['geometry'].height()} px "
+            f"tall, past its {reading['natural']} px natural height: {report}"
+        )
+    assert top <= limit + 2, (
+        f"the board starts at {top} px, past the {limit} px the rows above it "
+        f"need at their natural height: {report}"
+    )
+
+
+def _settle_window_height(application, window, height, timeout=10.0):
+    """Pump events until the window reports the height it was asked for."""
+
+    deadline = time.monotonic() + timeout
+    while window.height() != height and time.monotonic() < deadline:
+        _pump_native_events(application, 10)
+    assert window.height() == height, (
+        f"the window did not take the requested height {height}: {window.height()}"
+    )
+
+
+def _assert_board_takes_the_window_growth(application, window, growth=120):
+    """Changing the window height moves the board by the same amount.
+
+    The window is left at the height it was found at, so a test that proves
+    this in more than one window state never accumulates growth past what the
+    screen can hold.
+    """
+
+    available = window.screen().availableGeometry()
+    window.move(available.topLeft())
+    _pump_native_events(application)
+    original = window.height()
+    target = original + growth
+    frame_extra = window.frameGeometry().height() - window.height()
+    assert available.height() - frame_extra >= target, (
+        "the screen cannot hold the requested window height, so the resize "
+        f"could not prove anything: available={available.height()} "
+        f"frame={frame_extra} target={target}"
+    )
+    before_height = window._board.height()
+    before_top = window._board.geometry().top()
+    window.resize(window.width(), target)
+    _settle_window_height(application, window, target)
+    _pump_native_events(application)
+    grown = window._board.height() - before_height
+    assert abs(grown - growth) <= 2, (
+        f"the board grew by {grown} px for a {growth} px window change, so the "
+        "surplus height did not all reach the board"
+    )
+    assert abs(window._board.geometry().top() - before_top) <= 2, (
+        "the board's top edge moved when only the window height changed"
+    )
+    window.resize(window.width(), original)
+    _settle_window_height(application, window, original)
+    _pump_native_events(application)
+    assert abs(window._board.height() - before_height) <= 2, (
+        "the window was not left at the height it was found at, so a repeated "
+        f"proof would accumulate growth: {window._board.height()} px against "
+        f"{before_height} px"
+    )
+
+
+def _workspace_root_labels(window):
+    """Every shown label that names the workspace-root edit."""
+
+    return [
+        label
+        for label in window.findChildren(QtWidgets.QLabel)
+        if label.text() == "Workspace root" and label.isVisibleTo(window)
+    ]
+
+
+def _settled_minimum_width(application, window, timeout=5.0):
+    """The window's minimum width once the layout has processed the status.
+
+    It pumps before the first comparison, so a value read before the layout
+    handled the edit cannot come back as settled.
+    """
+
+    deadline = time.monotonic() + timeout
+    width = window.minimumSizeHint().width()
+    while time.monotonic() < deadline:
+        _pump_native_events(application, 10)
+        settled = window.minimumSizeHint().width()
+        if settled == width:
+            return settled
+        width = settled
+    return width
+
+
+@contextlib.contextmanager
+def _native_first_launch_window():
+    """A shown window over an unconfigured session: the first-launch chooser."""
+
+    with _native_temp_home() as root:
+        home = _home(root)
+        application = _native_application()
+        with (
+            _home_patches(home)[0],
+            patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}),
+        ):
+            session = desktop.DesktopSession()
+            assert session.snapshot.status == "not_configured"
+            window = desktop._build_window(_native_qt(), session)
+            window.show()
+            _pump_native_events(application)
+            released = None
+            try:
+                yield application, window
+            finally:
+                released = _destroy_native_window(
+                    application,
+                    window,
+                    store_path=session.paths.state_directory
+                    / desktop.PRESENTATION_DIRECTORY,
+                )
+                session.close()
+            assert not session.claims.held
+            assert released
+
+
+@pytest.mark.skipif(not _NATIVE_BOARD, reason=_NATIVE_BOARD_SKIP)
+def test_required_native_first_launch_board_height_and_status_width():
+    """The first launch keeps the board tall and the bar narrow."""
+
+    _assert_native_host_has_no_offscreen_platform()
+    with _native_first_launch_window() as (application, window):
+        labels = _workspace_root_labels(window)
+        assert len(labels) == 1, labels
+        _assert_board_uses_only_natural_row_heights(application, window)
+        _assert_board_takes_the_window_growth(application, window)
+
+        window._set_status("Choose a workspace to begin.")
+        short_width = _settled_minimum_width(application, window)
+        short_height = window._status.height()
+
+        # No separator for Qt to wrap at: the width proof needs one word.
+        unbroken = "C:" + "x" * 258
+        assert len(unbroken) > 200
+        window._set_status(unbroken)
+        long_width = _settled_minimum_width(application, window)
+        assert long_width <= short_width, (
+            f"an unbroken {len(unbroken)}-character status raised the window's "
+            f"minimum width from {short_width} px to {long_width} px"
+        )
+
+        window._set_status("Nyx cannot read this workspace root now. " * 8)
+        label = window._status
+        deadline = time.monotonic() + 10.0
+        needed = label.heightForWidth(label.width())
+        while label.height() < needed and time.monotonic() < deadline:
+            _pump_native_events(application, 10)
+            needed = label.heightForWidth(label.width())
+        assert label.height() >= needed, (
+            f"the wrapped status needs {needed} px at its {label.width()} px "
+            f"width but is {label.height()} px tall"
+        )
+        assert label.height() > short_height, (
+            f"the wrapped status is {label.height()} px tall, not taller than "
+            f"the short status at {short_height} px"
+        )
+        assert label.toolTip() == label.text()
+
+
 @pytest.mark.skipif(not _NATIVE_BOARD, reason=_NATIVE_BOARD_SKIP)
 def test_required_native_change_workspace_save_replaces_the_rendered_board():
     _assert_native_host_has_no_offscreen_platform()
@@ -6329,7 +6974,25 @@ def test_required_native_change_workspace_save_replaces_the_rendered_board():
                 assert set(first_titles) <= set(initial["titles"])
                 assert not set(second_titles) & set(initial["titles"])
 
+                # Idle: the chooser row is hidden, so its label is not shown,
+                # and the rows above the board use only their natural height.
+                assert _workspace_root_labels(window) == []
+                _assert_board_uses_only_natural_row_heights(
+                    application, window, f"navigation={probe.describe()!r}"
+                )
+                _assert_board_takes_the_window_growth(application, window)
+
                 window._change.click()
+                _pump_native_events(application)
+                # The chooser row appears with the label that names its edit.
+                labels = _workspace_root_labels(window)
+                assert len(labels) == 1, labels
+                assert labels[0].buddy() is window._root
+                _assert_board_uses_only_natural_row_heights(
+                    application, window, f"navigation={probe.describe()!r}"
+                )
+                _assert_board_takes_the_window_growth(application, window)
+
                 window._root.setText(str(second))
                 window._save.click()
                 _wait_for_window_operation(application, window)
@@ -6637,18 +7300,21 @@ def test_required_native_held_operation_shows_its_progress_and_reaches_only_requ
             assert window._retry.text() == "Retry"
             trigger, progress = window._retry.click, _RETRY_PROGRESS
         label = window._retry.text()
+        before = _window_controls(window)
 
         trigger()
         held = recorder.mark()
         assert gate.entered.wait(timeout=10), "the held operation was never entered"
         _pump_native_events(context.application)
         assert gate.holding
-        assert _window_controls(window) == _progress_controls(progress, label)
+        assert _window_controls(window) == _progress_controls(progress, label, before=before)
         if case.endswith("_then_quit"):
             window._quit.click()
             _pump_native_events(context.application)
             assert gate.holding
-            assert _window_controls(window) == _progress_controls(_CLOSING_PROGRESS, label)
+            assert _window_controls(window) == _progress_controls(
+                _CLOSING_PROGRESS, label, before=before
+            )
             expected_names = ["request_quit"]
         else:
             expected_names = []
