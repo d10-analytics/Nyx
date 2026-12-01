@@ -1222,6 +1222,11 @@ window's embedded web view. There is no detached daemon behind the window and
 no `nyx --setup`, `nyx --status`, or `nyx --stop` on these hosts; those options
 report that the desktop application has no lifecycle commands.
 
+The window shows only the controls that apply to its current state. The
+workspace-root field and **Save workspace** appear only while choosing a
+workspace, and **Change workspace** is hidden while choosing.
+Hovering the status text shows it in full.
+
 - **Change workspace** stops the current work, saves the new workspace, and
   restarts. An incomplete stop keeps the previously saved workspace and shows a
   visible **Retry** rather than mixing the two workspaces.
@@ -1229,9 +1234,9 @@ report that the desktop application has no lifecycle commands.
   first-launch chooser. It discards the replacement choice and
   returns to the current workspace without quitting; the current board keeps
   running and nothing is saved.
-- The recovery button reads **Retry** or **Close**, and is unavailable when
-  there is nothing to recover. **Retry** repeats a stopped workspace change or a
-  runtime start.
+- The recovery button appears only when there is something to recover, and
+  reads **Retry** or **Close**. **Retry** repeats a stopped workspace change or
+  a runtime start.
 - If the board cannot be displayed, the window stays open with the message
   "Nyx board could not be displayed; choose Close", the recovery button reads
   **Close**, and the board's work keeps running until you choose. If the board
