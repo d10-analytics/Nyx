@@ -89,6 +89,20 @@ def _screen_text(value: str) -> str:
     return value if _safe_text(value) else ""
 
 
+def _display_cleanup(value: str) -> str:
+    """Return one header value without the decoration a writer added around it.
+
+    A leading ``**`` comes off only when whitespace follows it, together with
+    that whitespace, so a value that carries its own emphasis
+    (``**APPROVED** 2026-08-27``) is shown as written.  The value is trimmed
+    first and the one backtick pair enclosing the whole value then removed.
+    """
+    value = value.strip()
+    if value.startswith("**") and value[2:3].isspace():
+        value = value[2:].lstrip()
+    return _strip_enclosing_pair(value)
+
+
 def _reported_fields(lines: list[str]) -> list[dict[str, str]]:
     fields = []
     seen = set()
@@ -96,11 +110,12 @@ def _reported_fields(lines: list[str]) -> list[dict[str, str]]:
         match = _REPORTED_FIELD.fullmatch(line)
         if match is None:
             continue
-        name, value = (part.strip() for part in match.groups())
+        name, value = match.groups()
+        name = name.strip()
         folded = name.translate(_ASCII_LOWER)
         if folded in _REPORTED_EXCLUSIONS:
             continue
-        value = _screen_text(value)
+        value = _screen_text(_display_cleanup(value))
         if not value or folded in seen:
             continue
         seen.add(folded)
@@ -149,11 +164,15 @@ def _catalog_declared(lines: list[str]) -> dict[str, str | None]:
             break
 
     values = dict.fromkeys(DECLARED_FIELDS)
-    values.update(title=title, status=metadata_value(lines, "Status"))
+    status = metadata_value(lines, "Status")
+    values.update(
+        title=title,
+        status=None if status is None else _display_cleanup(status),
+    )
     target_repo = metadata_value(lines, "Target repo")
-    if target_repo:
+    if target_repo is not None:
         try:
-            target_path = Path(target_repo)
+            target_path = Path(normalize_header_value(target_repo))
             if target_path.name and target_path.name not in {".", ".."}:
                 values["target_project"] = target_path.name
         except (OSError, ValueError):
