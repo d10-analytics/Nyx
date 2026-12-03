@@ -7,7 +7,6 @@ import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -19,6 +18,7 @@ from .models import (
     _safe_component,
     _safe_text,
     _text_units,
+    canonical_digest,
 )
 from .spec_header import (
     _HEADER_BYTE_LIMIT,
@@ -895,11 +895,7 @@ def _build_catalog(
         "entries": entries,
         "programs": rendered_programs,
     }
-    digest_input = dict(catalog)
-    digest_input.pop("catalog_digest")
-    catalog["catalog_digest"] = sha256(
-        json.dumps(digest_input, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    catalog["catalog_digest"] = canonical_digest(catalog)
     rendered = json.dumps(catalog, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     if len(rendered.encode("utf-8")) + 1 > MAX_OUTPUT_BYTES:
         raise CatalogOutputTooLargeError("catalog output exceeds 2 MiB")
