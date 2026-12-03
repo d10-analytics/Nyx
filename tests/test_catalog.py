@@ -2171,7 +2171,8 @@ def test_scan_catalog_wire_is_unchanged_by_the_package_heads(tmp_path) -> None:
         ("`a`", "a"),
         ("``", "``"),
         ("`", "`"),
-        ("``x``", "`x`"),
+        ("``x``", "``x``"),
+        ("`a` and `b`", "`a` and `b`"),
         ("`topic", "`topic"),
         ("", ""),
     ],
@@ -2224,6 +2225,24 @@ def test_package_heads_judge_target_repo_by_the_host_absolute_form(tmp_path) -> 
         assert by_name["drive"].target_repo == catalog.TargetRepoHead("usable", "C:\\work\\repo")
 
 
+def test_package_heads_remove_only_the_pair_that_encloses_the_whole_value(tmp_path) -> None:
+    root = tmp_path / "specs"
+    native = tmp_path / "checkouts" / "repo"
+    package(
+        root, "Drafts", "two_spans",
+        "# Two spans\nTarget repo: `/fictional/one` and `/fictional/two`\n",
+    )
+    package(
+        root, "Drafts", "branch_note",
+        "# Branch note\nBranch: `not applicable` for `x`\n",
+    )
+    package(root, "Drafts", "bold_label", f"# Bold label\n**Target repo:**{native}\n")
+    by_name = _heads_by_name(catalog.scan_package_heads(root))
+    assert by_name["two_spans"].target_repo == catalog.TargetRepoHead("invalid", None)
+    assert by_name["branch_note"].branch == catalog.BranchHead("invalid", None)
+    assert by_name["bold_label"].target_repo == catalog.TargetRepoHead("usable", str(native))
+
+
 HEX40 = "0123456789abcdef0123456789abcdef01234567"
 HEX64 = "0123456789abcdef" * 4
 BASELINE_FORMS = {
@@ -2239,6 +2258,8 @@ BASELINE_FORMS = {
     "prefixed": (f"Baseline: main {HEX40}", catalog.BaselineHead("invalid", None)),
     "open_tick": (f"Baseline: `{HEX40}", catalog.BaselineHead("invalid", None)),
     "double_tick": (f"Baseline: ``{HEX40}`` (note)", catalog.BaselineHead("invalid", None)),
+    "ticked_with_note": (f"Baseline: `{HEX40}` see `x`", catalog.BaselineHead("declared", HEX40)),
+    "double_tick_bare": (f"Baseline: ``{HEX40}``", catalog.BaselineHead("invalid", None)),
     "empty": ("Baseline:", catalog.BaselineHead("absent", None)),
     "missing": (None, catalog.BaselineHead("absent", None)),
     "sanity": (f"Sanity Baseline: {HEX40}", catalog.BaselineHead("absent", None)),
