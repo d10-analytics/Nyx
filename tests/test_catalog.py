@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import inspect
 import json
 import os
@@ -363,6 +364,16 @@ class CatalogTests(TestCase):
             self.assertEqual(COMPLETE_ORACLE_BYTES, catalog.build_catalog(root))
             self.assertEqual(COMPLETE_ORACLE_BYTES, catalog.scan_catalog(root))
 
+    def test_build_catalog_takes_its_digest_from_the_shared_canonical_helper(self) -> None:
+        sentinel = "fictional-digest-sentinel"
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package(root, "Queue", "one", "# One\n")
+            with patch.object(catalog, "canonical_digest", return_value=sentinel) as digest:
+                rendered = catalog.build_catalog(root)
+            self.assertEqual(1, digest.call_count)
+            self.assertEqual(sentinel, json.loads(rendered)["catalog_digest"])
+
     def test_catalog_is_deterministic_and_declared_only(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -388,7 +399,7 @@ class CatalogTests(TestCase):
             self.assertNotIn("body secret", first)
             digest_input = dict(value)
             digest_input.pop("catalog_digest")
-            expected = catalog.sha256(
+            expected = hashlib.sha256(
                 json.dumps(digest_input, ensure_ascii=True, sort_keys=True,
                           separators=(",", ":")).encode()
             ).hexdigest()
@@ -1131,7 +1142,7 @@ class CatalogTests(TestCase):
                     digest_input = dict(value)
                     digest_input.pop("catalog_digest")
                     self.assertEqual(
-                        catalog.sha256(json.dumps(digest_input, sort_keys=True,
+                        hashlib.sha256(json.dumps(digest_input, sort_keys=True,
                                                    separators=(",", ":")).encode()).hexdigest(),
                         value["catalog_digest"],
                     )
@@ -1259,7 +1270,7 @@ def test_baseline_graph_retains_exact_serialized_bytes_and_relationship_proof():
         }
         digest_input = dict(value)
         digest_input.pop("catalog_digest")
-        assert value["catalog_digest"] == catalog.sha256(
+        assert value["catalog_digest"] == hashlib.sha256(
             json.dumps(digest_input, ensure_ascii=True, sort_keys=True,
                        separators=(",", ":")).encode()
         ).hexdigest()
