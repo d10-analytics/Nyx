@@ -41,10 +41,11 @@ ends with `.lock`, and is no longer than 1,024 UTF-16 code units. A value
 starting with `not applicable`, in any ASCII letter case, says the package has no
 branch. Any other value, such as `spec/fictional-project (proposed)`, is not a
 branch name and matches nothing. For `nyx checkouts`, a bold label or one pair of
-backticks around the value is tolerated for both fields; the browser's display of
-`Target repo` is unchanged and keeps a backtick. The core labels themselves stay plain, as
-described below. How a branch
-becomes a Code Status is described under
+backticks around the value is tolerated for both fields. The card's
+**Target Folder** shows the folder name without a bold-label residue or an
+enclosing backtick pair. A backticked absolute path therefore shows its bare
+folder name. The core labels themselves stay plain, as described below. How a
+branch becomes a Code Status is described under
 [Inspect checkouts](running-nyx.md#inspect-checkouts).
 
 ## File syntax and displayed terms
@@ -123,8 +124,13 @@ or subdirectories there (for example `attachments/`), even when they contain a
 `spec.md` or a link.
 
 Nyx discovers safe direct project and stage directories even when they are not
-in the familiar lifecycle table. Names beginning with `.`, `Reference`, and
-`.pipeline` are reserved at their documented levels. Direct regular files such
+in the familiar lifecycle table. At the project and stage levels, names
+beginning with `.`, `Reference`, and `.pipeline` are reserved. `Reference` and
+`.pipeline` are also reserved in every folder below a stage, including grouping
+folders. The skip is silent: no work item inside such a folder is discovered,
+and discovery reports no problem for it. Below a stage, any other folder whose
+name begins with `.`, such as `.drafts`, is scanned as an ordinary grouping
+folder. Direct regular files such
 as `.gitkeep` are ignored, so they can preserve an empty project or stage in a
 versioned sample without creating a work item. Setup resolves a supplied workspace
 path to its literal root before saving it, while a catalog scan invoked directly

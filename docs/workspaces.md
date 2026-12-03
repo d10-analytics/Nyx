@@ -263,13 +263,17 @@ policy.
 
 At the project level, names beginning with `.`, plus `Reference`, are reserved
 and are not project columns. At the stage level, names beginning with `.`, plus
-`Reference` and `.pipeline`, are reserved and are not stage rows. Nyx ignores
-non-directory stage candidates and never follows symlinks. A safely identified
-but unreadable project or stage remains an incomplete dimension with a bounded
-diagnostic; it is not reported as an empty directory.
-Names are compared literally. Case-distinct siblings are representable only on
-host filesystems that support them; Nyx does not normalize case or claim that
-every host can store both spellings.
+`Reference` and `.pipeline`, are reserved and are not stage rows. `Reference`
+and `.pipeline` are also reserved in every folder below a stage, including
+grouping folders. The skip is silent: no work item inside such a folder is
+discovered, and discovery reports no problem for it. Below a stage, any other
+folder whose name begins with `.`, such as `.drafts`, is scanned as an ordinary
+grouping folder. Nyx ignores non-directory stage candidates and never follows
+symlinks. A safely identified but unreadable project or stage remains an
+incomplete dimension with a bounded diagnostic; it is not reported as an empty
+directory. Names are compared literally. Case-distinct siblings are
+representable only on host filesystems that support them; Nyx does not
+normalize case or claim that every host can store both spellings.
 
 ## Checkout folders
 
