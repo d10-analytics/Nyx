@@ -2224,7 +2224,7 @@ RESERVED_BELOW_STAGE_MARKERS = (
     "including grouping folders.",
     "The skip is silent: no work item inside such a folder is discovered, and "
     "discovery reports no problem for it.",
-    "Below a stage, any other folder whose name begins with `.`, such as "
+    "Below a stage, any other folder with a name beginning with `.`, such as "
     "`.drafts`, is scanned as an ordinary grouping folder.",
 )
 PROJECT_AND_STAGE_RESERVED_MARKERS = (
