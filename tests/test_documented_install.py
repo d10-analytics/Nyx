@@ -1049,8 +1049,8 @@ BRANCH_HEADER_MARKERS = (
     "its value also stays searchable reported text, retained under the same rules as "
     "any other reported field.",
     "For `nyx checkouts`, a bold label or one pair of backticks around the value is "
-    "tolerated for both fields; the browser's display of `Target repo` is unchanged "
-    "and keeps a backtick.",
+    "tolerated for both fields. The card's **Target Folder** shows the folder name "
+    "without a bold-label residue or an enclosing backtick pair.",
     "It uses `Target repo` whole, as the absolute path of a clone or of a linked "
     "worktree of a clone",
     "`nyx checkouts` uses the whole absolute path.",
@@ -2216,10 +2216,49 @@ def test_documented_install_gate_fails_without_a_staged_artifact():
     assert f"Failed: {message}" in output, output[-4000:]
 
 
+# The reservation both discovery documents state below the levels they name:
+# `Reference` and `.pipeline` are reserved in every folder below a stage, the
+# skip is silent, and any other dot-folder there is an ordinary grouping folder.
+RESERVED_BELOW_STAGE_MARKERS = (
+    "`Reference` and `.pipeline` are also reserved in every folder below a stage, "
+    "including grouping folders.",
+    "The skip is silent: no work item inside such a folder is discovered, and "
+    "discovery reports no problem for it.",
+    "Below a stage, any other folder whose name begins with `.`, such as "
+    "`.drafts`, is scanned as an ordinary grouping folder.",
+)
+PROJECT_AND_STAGE_RESERVED_MARKERS = (
+    "At the project level, names beginning with `.`, plus `Reference`, are "
+    "reserved and are not project columns.",
+    "At the stage level, names beginning with `.`, plus `Reference` and "
+    "`.pipeline`, are reserved and are not stage rows.",
+)
+REFERENCE_RESERVED_LEVEL_MARKERS = (
+    "At the project and stage levels, names beginning with `.`, `Reference`, and "
+    "`.pipeline` are reserved.",
+)
+
+
 def _assert_unique_markers(document: str, markers, name: str) -> None:
     # A marker that occurs twice would survive deleting one copy of the phrase.
     for marker in markers:
         assert document.count(marker) == 1, (name, marker)
+
+
+def test_documents_reserve_reference_and_pipeline_below_a_stage():
+    workspaces = _normalized("docs/workspaces.md")
+    _assert_unique_markers(
+        workspaces,
+        PROJECT_AND_STAGE_RESERVED_MARKERS + RESERVED_BELOW_STAGE_MARKERS,
+        "docs/workspaces.md",
+    )
+    reference = _normalized("docs/specification-reference.md")
+    _assert_unique_markers(
+        reference,
+        REFERENCE_RESERVED_LEVEL_MARKERS + RESERVED_BELOW_STAGE_MARKERS,
+        "docs/specification-reference.md",
+    )
+    assert "are reserved at their documented levels" not in reference
 
 
 def test_reference_documents_the_branch_header_and_whole_path_target():
@@ -2227,6 +2266,7 @@ def test_reference_documents_the_branch_header_and_whole_path_target():
     _assert_unique_markers(reference, BRANCH_HEADER_MARKERS, "docs/specification-reference.md")
     assert "**Branch" not in reference
     assert "Only `nyx checkouts` reads it" not in reference
+    assert "keeps a backtick" not in reference
 
 
 def test_checkout_guide_documents_every_code_status_rule_in_order_with_its_limits():
