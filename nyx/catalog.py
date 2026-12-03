@@ -918,20 +918,36 @@ def scan_catalog(
 _NOT_APPLICABLE = "not applicable"
 
 
+def _strip_enclosing_pair(value: str) -> str:
+    """Return ``value`` without the one backtick pair that wraps the whole value.
+
+    A pair comes off only when it encloses a value longer than two characters
+    and no other backtick lies between its ends, so two code spans and a
+    double-backticked word stay as written.
+    """
+    if (
+        len(value) > 2
+        and value.startswith("`")
+        and value.endswith("`")
+        and "`" not in value[1:-1]
+    ):
+        return value[1:-1]
+    return value
+
+
 def normalize_header_value(raw: str) -> str:
     """Return one raw header value without its bold-label residue or backticks.
 
     Removes a leading ``**`` and the spaces after it (the value of
-    ``**Label:** text`` arrives as ``** text``), trims, and drops exactly one
-    pair of enclosing backticks from a value longer than two characters.
+    ``**Label:** text`` arrives as ``** text``), trims, and drops the one pair
+    of backticks that wraps the whole value.  The pair is removed only when it
+    encloses the value and holds no other backtick, so a value made of several
+    code spans is returned as written.
     """
     value = raw
     if value.startswith("**"):
         value = value[2:].lstrip(" ")
-    value = value.strip()
-    if len(value) > 2 and value.startswith("`") and value.endswith("`"):
-        value = value[1:-1]
-    return value
+    return _strip_enclosing_pair(value.strip())
 
 
 def _is_branch_name(value: str) -> bool:
@@ -1050,9 +1066,7 @@ def _baseline_head(raw: str | None) -> BaselineHead:
     tokens = (normalize_header_value(raw) if raw is not None else "").split()
     if not tokens:
         return BaselineHead("absent", None)
-    token = tokens[0]
-    if len(token) > 2 and token.startswith("`") and token.endswith("`"):
-        token = token[1:-1]
+    token = _strip_enclosing_pair(tokens[0])
     if _COMMIT_ID.fullmatch(token):
         return BaselineHead("declared", token)
     return BaselineHead("invalid", None)
