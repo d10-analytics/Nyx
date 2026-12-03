@@ -1318,6 +1318,58 @@ def test_real_text_screening_truncates_on_code_point_boundary(tmp_path):
     assert parse_catalog(value).as_dict() == value
 
 
+DECLARED_DISPLAY_CASES = [
+    ("bold label", "**Status:** queued\nTarget repo: `/srv/work/Fictional`\n", "queued", "Fictional"),
+    ("writer bold", "Status: **APPROVED** x\n", "**APPROVED** x", None),
+    ("spaced after label", "**Status:**  **APPROVED** x\n", "**APPROVED** x", None),
+    ("glued to label", "**Status:**queued\n", "**queued", None),
+    ("ticked", "Status: `queued`\n", "queued", None),
+    ("bold ticked target", "**Target repo:**`/srv/work/Other`\n", None, "Other"),
+]
+
+
+@pytest.mark.parametrize(
+    ("header", "status", "target_project"), [case[1:] for case in DECLARED_DISPLAY_CASES],
+    ids=[case[0] for case in DECLARED_DISPLAY_CASES],
+)
+def test_declared_values_show_only_unambiguous_decoration(tmp_path, header, status, target_project):
+    root = tmp_path / "specs"
+    package(root, "Queue", "item", f"# Item\n{header}")
+    rendered = catalog.scan_catalog(root)
+    value = json.loads(rendered)
+    declared = value["entries"][0]["declared"]
+    assert declared["status"] == status
+    assert declared["target_project"] == target_project
+    assert parse_catalog(rendered).as_dict() == value
+
+
+def test_reported_field_values_show_only_unambiguous_decoration(tmp_path):
+    root = tmp_path / "specs"
+    package(
+        root, "Queue", "item",
+        "# Item\n"
+        "Branch: `topic`\n"
+        f"Baseline: `{HEX40}`\n"
+        "Owner Note: see `x`\n"
+        "Approval: **APPROVED** 2026-08-27\n"
+        "Pair Note: `a` and `b`\n"
+        "Marker: ``\n"
+        "Emphasis: ** spaced\n",
+    )
+    rendered = catalog.scan_catalog(root)
+    value = json.loads(rendered)
+    assert value["entries"][0]["reported_fields"] == [
+        {"name": "Approval", "value": "**APPROVED** 2026-08-27"},
+        {"name": "Baseline", "value": HEX40},
+        {"name": "Branch", "value": "topic"},
+        {"name": "Emphasis", "value": "spaced"},
+        {"name": "Marker", "value": "``"},
+        {"name": "Owner Note", "value": "see `x`"},
+        {"name": "Pair Note", "value": "`a` and `b`"},
+    ]
+    assert parse_catalog(rendered).as_dict() == value
+
+
 def test_core_headers_and_exact_wire_shapes_include_default_relationships(tmp_path):
     from nyx.models import DIAGNOSTIC_CODES
 
@@ -2139,13 +2191,11 @@ def test_scan_catalog_wire_is_unchanged_by_the_package_heads(tmp_path) -> None:
     assert "join" not in rendered
     entries = {entry["package_path"]: entry for entry in value["entries"]}
     bold = entries["Fictional/Drafts/bold"]
-    # The displayed basename keeps the baseline rule: a backticked value is not
-    # normalized here, only in the package heads.
-    assert bold["declared"]["target_project"] == "repo`"
+    assert bold["declared"]["target_project"] == "repo"
     assert entries["Fictional/Drafts/ticked"]["declared"]["target_project"] == "repo"
     assert bold["reported_fields"] == [{"name": "Branch", "value": "topic"}]
     assert entries["Fictional/Drafts/ticked"]["reported_fields"] == [
-        {"name": "Branch", "value": "`topic`"}
+        {"name": "Branch", "value": "topic"}
     ]
     assert entries["Fictional/Drafts/proposed"]["reported_fields"] == [
         {"name": "Branch", "value": "spec/x (proposed)"},
