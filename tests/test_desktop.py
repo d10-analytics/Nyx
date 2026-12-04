@@ -4103,6 +4103,90 @@ def test_unexpected_failure_with_a_recorded_quit_still_closes_the_window():
             assert state.load_configuration() == state.Configuration(first.resolve())
 
 
+@pytest.mark.parametrize("follow_up", ["quit", "save", "retry"])
+def test_unexpected_save_failure_leaves_quit_save_and_retry_available(follow_up):
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = _home(root)
+        first = _workspace(root, "first")
+        second = _workspace(root, "second")
+        third = _workspace(root, "third")
+        instances = []
+        with _home_patches(home)[0], patch.object(
+            desktop, "ApplicationRuntime", _replaceable_runtime_type(instances)
+        ):
+            state.setup(first)
+            session = desktop.DesktopSession()
+            session.start_runtime()
+            first_runtime = session.runtime
+            window = _observed_window(session)
+            window.show()
+            assert window._open_board()
+            assert window._board_runtime is first_runtime
+            window._change.click()
+            window._root.setText(str(second))
+            real_save = state.save_configuration_owned
+            failed = []
+
+            def fail_once(*args, **kwargs):
+                # The failure reaches the window from below the workspace
+                # change, not from a replaced choose_workspace.
+                if not failed:
+                    failed.append(True)
+                    raise RuntimeError("injected unexpected save failure")
+                return real_save(*args, **kwargs)
+
+            try:
+                with patch.object(state, "save_configuration_owned", side_effect=fail_once):
+                    with pytest.raises(RuntimeError, match="injected unexpected save failure"):
+                        window._save.click()
+
+                # The saved workspace stays current in the replacement chooser,
+                # whose Retry, Save, and Quit all remain available.
+                controls = _window_controls(window)
+                assert controls["visible"]
+                assert _shown_from(controls) == {**_CHANGING_SHOWN, "retry_shown": True}
+                assert controls["status"] == "Choose a replacement workspace."
+                assert controls["retry_label"] == "Retry" and controls["retry"]
+                assert session.switch_retryable
+                assert session.runtime is None
+                assert session.claims.held
+                assert window._pool.submissions == 1
+
+                if follow_up == "quit":
+                    window._quit.click()
+                    assert not window._visible
+                    assert not session.claims.held
+                    assert session.runtime is None
+                    assert state.load_configuration() == state.Configuration(first.resolve())
+                elif follow_up == "save":
+                    window._root.setText(str(third))
+                    window._save.click()
+                    assert state.load_configuration() == state.Configuration(third.resolve())
+                    assert len(instances) == 2
+                    assert session.runtime is instances[1]
+                    assert session.runtime.configuration.specification_root == third.resolve()
+                    assert window._board_runtime is session.runtime
+                    assert window._board_runtime is not first_runtime
+                    assert not session.switch_retryable
+                    assert session.claims.held
+                    assert window._status.text() == f"Workspace: {third.resolve()}"
+                    assert window._change.isEnabled()
+                else:
+                    window._retry.click()
+                    assert state.load_configuration() == state.Configuration(second.resolve())
+                    assert len(instances) == 2
+                    assert session.runtime is instances[1]
+                    assert session.runtime.configuration.specification_root == second.resolve()
+                    assert not session.switch_retryable
+                    assert window._status.text() == f"Workspace: {second.resolve()}"
+                    assert window._change.isEnabled()
+                assert window._pool.submissions == 2
+            finally:
+                session.close()
+            assert not session.claims.held
+
+
 def test_quit_recorded_during_an_operation_starts_no_close_once_teardown_begins():
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -7031,73 +7115,21 @@ def test_required_native_change_workspace_save_replaces_the_rendered_board():
             assert released
 
 
-class _HeldCleanup:
-    """Control a runtime double whose shutdown can be held on a release event."""
+def _assert_responsive_while_cleanup_held(application, window, gate, action):
+    """Run ``action`` and prove the GUI thread kept serving events meanwhile.
 
-    def __init__(self):
-        self.hold = False
-        self.complete = False
-        self.holding = False
-        self.entered = threading.Event()
-        self.release = threading.Event()
-        self.started_roots = []
-
-    def arm(self, *, complete):
-        self.entered.clear()
-        self.release.clear()
-        self.complete = complete
-        self.hold = True
-
-    def disarm(self):
-        self.hold = False
-        self.complete = True
-        self.release.set()
-
-
-def _held_cleanup_runtime_type(control):
-    class HeldCleanupRuntime:
-        def __init__(self, **_kwargs):
-            self.configuration = None
-
-        def capture_configuration(self, configuration, _paths):
-            self.configuration = configuration
-
-        def start(self, *, static_ready=None):
-            assert static_ready is None or static_ready()
-            control.started_roots.append(self.configuration.specification_root)
-
-        def admit_catalog(self):
-            pass
-
-        def shutdown(self, deadline):
-            if not control.hold:
-                return control.complete
-            control.holding = True
-            control.entered.set()
-            try:
-                released = control.release.wait(
-                    timeout=max(0.0, deadline - time.monotonic())
-                )
-            finally:
-                control.holding = False
-            return released and control.complete
-
-        def cleanup_start_failure(self, _deadline):
-            return True
-
-    return HeldCleanupRuntime
-
-
-def _assert_responsive_while_cleanup_held(application, window, control, action):
-    """Run ``action`` and prove the GUI thread kept serving events meanwhile."""
+    ``gate`` is the :class:`_Gate` entry the runtime double's next shutdown
+    waits on, so a responsive window processes an event while that shutdown is
+    still holding.
+    """
 
     started = time.monotonic()
     action()
     returned = time.monotonic() - started
-    assert control.entered.wait(timeout=10), "the held cleanup was never entered"
+    assert gate.entered.wait(timeout=10), "the held cleanup was never entered"
     observed = {}
     QtCore.QTimer.singleShot(
-        0, lambda: observed.setdefault("fired_while_cleanup_held", control.holding)
+        0, lambda: observed.setdefault("fired_while_cleanup_held", gate.holding)
     )
     deadline = time.monotonic() + 5
     while "fired_while_cleanup_held" not in observed and time.monotonic() < deadline:
@@ -7113,84 +7145,76 @@ def test_required_native_lifecycle_action_keeps_the_window_responsive_while_clea
     action,
 ):
     _assert_native_host_has_no_offscreen_platform()
-    control = _HeldCleanup()
-    with _native_temp_home() as root:
-        home = _home(root)
-        first = _workspace(root, "first")
-        second = _workspace(root, "second")
-        application = _native_application()
-        with (
-            _home_patches(home)[0],
-            patch.object(desktop, "ApplicationRuntime", _held_cleanup_runtime_type(control)),
-        ):
-            state.setup(first)
-            paths = state.state_paths()
-            first_bytes = paths.config_file.read_bytes()
-            session = desktop.DesktopSession()
-            session.start_runtime()
-            window = desktop._build_window(_native_qt(), session)
-            window.show()
-            _pump_native_events(application)
-            released = None
-            try:
-                if action == "retry":
-                    # Reach the blocked workspace change without holding cleanup.
-                    window._change.click()
-                    window._root.setText(str(second))
-                    window._save.click()
-                    _wait_for_window_operation(application, window)
-                    assert session.snapshot.status == "switch_blocked"
-                    assert window._retry.text() == "Retry"
-                    assert window._retry.isEnabled()
-                    trigger = window._retry.click
-                elif action == "save":
-                    window._change.click()
-                    window._root.setText(str(second))
-                    trigger = window._save.click
-                else:
-                    trigger = window.close
+    control = _ScriptedLifecycle()
+    held = _Gate()
+    completing = _Gate()
+    # Every shutdown this test holds is scripted before the session starts: the
+    # Retry case first reaches ``switch_blocked`` through a stop that fails
+    # without a gate, each held stop fails once its gate is released, and the
+    # close case's second close completes after its own held stop.
+    if action == "close":
+        control.shutdown_script.extend([(held, False), (completing, True)])
+    elif action == "retry":
+        control.shutdown_script.extend([(None, False), (held, False)])
+    else:
+        control.shutdown_script.append((held, False))
+    progress = {
+        "save": _SAVE_PROGRESS,
+        "retry": _RETRY_PROGRESS,
+        "close": _CLOSING_PROGRESS,
+    }[action]
 
-                control.arm(complete=False)
-                _assert_responsive_while_cleanup_held(application, window, control, trigger)
-                control.release.set()
-                _wait_for_window_operation(application, window)
+    with _native_scripted_session(control, gates=(held, completing)) as context:
+        application = context.application
+        session = context.session
+        window = _show_native_window(context)
+        if action == "retry":
+            # Reach the blocked workspace change without holding cleanup.
+            window._change.click()
+            window._root.setText(str(context.second))
+            window._save.click()
+            _wait_for_window_operation(application, window)
+            assert session.snapshot.status == "switch_blocked"
+            assert window._retry.text() == "Retry"
+            assert window._retry.isEnabled()
+            trigger = window._retry.click
+        elif action == "save":
+            window._change.click()
+            window._root.setText(str(context.second))
+            trigger = window._save.click
+        else:
+            trigger = window.close
 
-                assert window.isVisible()
-                assert session.claims.held
-                assert control.started_roots == [first.resolve()]
-                assert paths.config_file.read_bytes() == first_bytes
-                if action == "close":
-                    assert session.snapshot.status == "shutdown_blocked"
-                    assert window._status.text() == (
-                        "Nyx workers are still stopping; retry Close"
-                    )
-                    assert window._retry.text() == "Close"
-                    assert window._retry.isEnabled()
+        _assert_responsive_while_cleanup_held(application, window, held, trigger)
+        assert window._status.text() == progress
+        held.release.set()
+        _wait_for_window_operation(application, window)
 
-                    control.arm(complete=True)
-                    _assert_responsive_while_cleanup_held(
-                        application, window, control, window.close
-                    )
-                    control.release.set()
-                    _wait_for_window_operation(application, window)
-                    assert not window.isVisible()
-                    assert not session.claims.held
-                    assert session.runtime is None
-                else:
-                    assert session.snapshot.status == "switch_blocked"
-                    assert window._retry.text() == "Retry"
-                    assert window._retry.isEnabled()
-            finally:
-                control.disarm()
-                released = _destroy_native_window(
-                    application,
-                    window,
-                    store_path=session.paths.state_directory
-                    / desktop.PRESENTATION_DIRECTORY,
-                )
-                session.close()
+        assert window.isVisible()
+        assert session.claims.held
+        assert control.started_roots == [context.first]
+        assert context.paths.config_file.read_bytes() == context.first_bytes
+        if action == "close":
+            assert session.snapshot.status == "shutdown_blocked"
+            assert window._status.text() == (
+                "Nyx workers are still stopping; retry Close"
+            )
+            assert window._retry.text() == "Close"
+            assert window._retry.isEnabled()
+
+            _assert_responsive_while_cleanup_held(
+                application, window, completing, window.close
+            )
+            assert window._status.text() == _CLOSING_PROGRESS
+            completing.release.set()
+            _wait_for_window_operation(application, window)
+            assert not window.isVisible()
             assert not session.claims.held
-            assert released
+            assert session.runtime is None
+        else:
+            assert session.snapshot.status == "switch_blocked"
+            assert window._retry.text() == "Retry"
+            assert window._retry.isEnabled()
 
 
 @contextlib.contextmanager

@@ -246,10 +246,6 @@ class DesktopSession:
         return self._switch_blocked
 
     @property
-    def switch_in_progress(self) -> bool:
-        return self._switch_in_progress
-
-    @property
     def switch_retryable(self) -> bool:
         return self._pending_switch is not None
 
@@ -504,8 +500,11 @@ class DesktopSession:
                 self._finish_switch_close()
             return committed
         finally:
-            if self._switch_in_progress and self._pending_switch is None:
-                self._switch_in_progress = False
+            # This marker covers only the call that is executing now; a switch
+            # that failed unexpectedly keeps its pending record retryable, and
+            # a later close runs the ordinary close path instead of recording
+            # a Quit.
+            self._switch_in_progress = False
 
     def choose_workspace(
         self,
@@ -544,9 +543,16 @@ class DesktopSession:
         except state.StateError as error:
             self._pending_error = "Nyx workspace could not be validated"
             raise SelectionUnavailableError(self._pending_error) from error
+        # A switch that failed unexpectedly leaves its pending record here and
+        # a save supersedes it, so the selection restarts the service that the
+        # failed switch expected and the board reopens, as Retry would.
         runtime_expected = (
             self.snapshot.status == "not_configured"
             or self._application_runtime is not None
+            or (
+                self._pending_switch is not None
+                and self._pending_switch.runtime_expected
+            )
         )
         if self._runtime_start_failed:
             raise SelectionUnavailableError(
@@ -608,6 +614,21 @@ class DesktopSession:
         self._quit_requested.set()
 
     def close(self) -> None:
+        """Close the session and release everything it holds.
+
+        A close that arrives while a workspace change is executing only records
+        a Quit request: the change owns the session until it returns, and it
+        carries the close out only at its own acceptance points, where it reads
+        that request.  A change that ends any other way leaves the session open
+        with the Quit still recorded, and the next :meth:`close` that proceeds
+        consumes it; the desktop window chains that close automatically.  The
+        ordinary path stops any remaining runtime, releases both claims, and
+        marks the session closed.  When that stop does not complete, the session
+        instead stays open in the ``shutdown_blocked`` state with its runtime
+        still running, and a later close must succeed before the session is
+        closed.
+        """
+
         if self._closed:
             return
         if self._switch_in_progress:
