@@ -111,6 +111,15 @@ name breaks these rules; it does not shorten a long name. Names are compared
 case-insensitively for `A`–`Z`; the first occurrence with a nonempty value wins.
 Nyx keeps at most the first 64 distinct fields in header order and shortens long
 values.
+
+The board shows and searches the `Status` value and each reported field value
+without the decoration a writer put around the whole value. A leading `**`
+comes off when whitespace follows it, as in the value of `**Status:** queued`.
+One pair of backticks comes off when it encloses the whole value and holds no
+other backtick, so `` Branch: `topic` `` shows `topic`. A writer's own bold,
+such as `**APPROVED** 2026-08-27`, stays as written. Interior backticks, a value
+of two code spans, and a value of two characters or fewer also stay as written.
+
 Project and stage come from the work item's directory location.
 
 The project is the first directory below the configured workspace root, and the
