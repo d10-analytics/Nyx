@@ -4103,6 +4103,90 @@ def test_unexpected_failure_with_a_recorded_quit_still_closes_the_window():
             assert state.load_configuration() == state.Configuration(first.resolve())
 
 
+@pytest.mark.parametrize("follow_up", ["quit", "save", "retry"])
+def test_unexpected_save_failure_leaves_quit_save_and_retry_available(follow_up):
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = _home(root)
+        first = _workspace(root, "first")
+        second = _workspace(root, "second")
+        third = _workspace(root, "third")
+        instances = []
+        with _home_patches(home)[0], patch.object(
+            desktop, "ApplicationRuntime", _replaceable_runtime_type(instances)
+        ):
+            state.setup(first)
+            session = desktop.DesktopSession()
+            session.start_runtime()
+            first_runtime = session.runtime
+            window = _observed_window(session)
+            window.show()
+            assert window._open_board()
+            assert window._board_runtime is first_runtime
+            window._change.click()
+            window._root.setText(str(second))
+            real_save = state.save_configuration_owned
+            failed = []
+
+            def fail_once(*args, **kwargs):
+                # The failure reaches the window from below the workspace
+                # change, not from a replaced choose_workspace.
+                if not failed:
+                    failed.append(True)
+                    raise RuntimeError("injected unexpected save failure")
+                return real_save(*args, **kwargs)
+
+            try:
+                with patch.object(state, "save_configuration_owned", side_effect=fail_once):
+                    with pytest.raises(RuntimeError, match="injected unexpected save failure"):
+                        window._save.click()
+
+                # The saved workspace stays current in the replacement chooser,
+                # whose Retry, Save, and Quit all remain available.
+                controls = _window_controls(window)
+                assert controls["visible"]
+                assert _shown_from(controls) == {**_CHANGING_SHOWN, "retry_shown": True}
+                assert controls["status"] == "Choose a replacement workspace."
+                assert controls["retry_label"] == "Retry" and controls["retry"]
+                assert session.switch_retryable
+                assert session.runtime is None
+                assert session.claims.held
+                assert window._pool.submissions == 1
+
+                if follow_up == "quit":
+                    window._quit.click()
+                    assert not window._visible
+                    assert not session.claims.held
+                    assert session.runtime is None
+                    assert state.load_configuration() == state.Configuration(first.resolve())
+                elif follow_up == "save":
+                    window._root.setText(str(third))
+                    window._save.click()
+                    assert state.load_configuration() == state.Configuration(third.resolve())
+                    assert len(instances) == 2
+                    assert session.runtime is instances[1]
+                    assert session.runtime.configuration.specification_root == third.resolve()
+                    assert window._board_runtime is session.runtime
+                    assert window._board_runtime is not first_runtime
+                    assert not session.switch_retryable
+                    assert session.claims.held
+                    assert window._status.text() == f"Workspace: {third.resolve()}"
+                    assert window._change.isEnabled()
+                else:
+                    window._retry.click()
+                    assert state.load_configuration() == state.Configuration(second.resolve())
+                    assert len(instances) == 2
+                    assert session.runtime is instances[1]
+                    assert session.runtime.configuration.specification_root == second.resolve()
+                    assert not session.switch_retryable
+                    assert window._status.text() == f"Workspace: {second.resolve()}"
+                    assert window._change.isEnabled()
+                assert window._pool.submissions == 2
+            finally:
+                session.close()
+            assert not session.claims.held
+
+
 def test_quit_recorded_during_an_operation_starts_no_close_once_teardown_begins():
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
