@@ -114,7 +114,7 @@ values.
 
 The board shows and searches the `Status` value and each reported field value
 without the decoration a writer put around the whole value. A leading `**`
-comes off when whitespace follows it, as in the value of `**Status:** queued`.
+comes off when whitespace follows it, so `Status: ** queued` shows `queued`.
 One pair of backticks comes off when it encloses the whole value and holds no
 other backtick, so `` Branch: `topic` `` shows `topic`. A writer's own bold,
 such as `**APPROVED** 2026-08-27`, stays as written. Interior backticks, a value
