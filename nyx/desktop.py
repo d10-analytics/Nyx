@@ -621,12 +621,16 @@ class DesktopSession:
         """Close the session and release everything it holds.
 
         A close that arrives while a workspace change is executing only records
-        a Quit request, because the change owns the runtime until it returns
-        and its own completion carries the close out.  The ordinary path stops
-        any remaining runtime, releases both claims, and marks the session
-        closed.  When that stop does not complete, the session instead stays
-        open in the ``shutdown_blocked`` state with its runtime still running,
-        and a later close must succeed before the session is closed.
+        a Quit request: the change owns the session until it returns, and it
+        carries the close out only at its own acceptance points, where it reads
+        that request.  A change that ends any other way leaves the session open
+        with the Quit still recorded, and the next :meth:`close` that proceeds
+        consumes it; the desktop window chains that close automatically.  The
+        ordinary path stops any remaining runtime, releases both claims, and
+        marks the session closed.  When that stop does not complete, the session
+        instead stays open in the ``shutdown_blocked`` state with its runtime
+        still running, and a later close must succeed before the session is
+        closed.
         """
 
         if self._closed:
