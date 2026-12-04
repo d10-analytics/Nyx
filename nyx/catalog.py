@@ -7,7 +7,6 @@ import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -19,6 +18,7 @@ from .models import (
     _safe_component,
     _safe_text,
     _text_units,
+    canonical_digest,
 )
 from .spec_header import (
     _HEADER_BYTE_LIMIT,
@@ -89,6 +89,20 @@ def _screen_text(value: str) -> str:
     return value if _safe_text(value) else ""
 
 
+def _display_cleanup(value: str) -> str:
+    """Return one header value without the decoration a writer added around it.
+
+    A leading ``**`` comes off only when whitespace follows it, together with
+    that whitespace, so a value that carries its own emphasis
+    (``**APPROVED** 2026-08-27``) is shown as written.  The value is trimmed
+    first and the one backtick pair enclosing the whole value then removed.
+    """
+    value = value.strip()
+    if value.startswith("**") and value[2:3].isspace():
+        value = value[2:].lstrip()
+    return _strip_enclosing_pair(value)
+
+
 def _reported_fields(lines: list[str]) -> list[dict[str, str]]:
     fields = []
     seen = set()
@@ -96,11 +110,12 @@ def _reported_fields(lines: list[str]) -> list[dict[str, str]]:
         match = _REPORTED_FIELD.fullmatch(line)
         if match is None:
             continue
-        name, value = (part.strip() for part in match.groups())
+        name, value = match.groups()
+        name = name.strip()
         folded = name.translate(_ASCII_LOWER)
         if folded in _REPORTED_EXCLUSIONS:
             continue
-        value = _screen_text(value)
+        value = _screen_text(_display_cleanup(value))
         if not value or folded in seen:
             continue
         seen.add(folded)
@@ -149,11 +164,15 @@ def _catalog_declared(lines: list[str]) -> dict[str, str | None]:
             break
 
     values = dict.fromkeys(DECLARED_FIELDS)
-    values.update(title=title, status=metadata_value(lines, "Status"))
+    status = metadata_value(lines, "Status")
+    values.update(
+        title=title,
+        status=None if status is None else _display_cleanup(status),
+    )
     target_repo = metadata_value(lines, "Target repo")
-    if target_repo:
+    if target_repo is not None:
         try:
-            target_path = Path(target_repo)
+            target_path = Path(normalize_header_value(target_repo))
             if target_path.name and target_path.name not in {".", ".."}:
                 values["target_project"] = target_path.name
         except (OSError, ValueError):
@@ -876,11 +895,7 @@ def _build_catalog(
         "entries": entries,
         "programs": rendered_programs,
     }
-    digest_input = dict(catalog)
-    digest_input.pop("catalog_digest")
-    catalog["catalog_digest"] = sha256(
-        json.dumps(digest_input, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    catalog["catalog_digest"] = canonical_digest(catalog)
     rendered = json.dumps(catalog, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     if len(rendered.encode("utf-8")) + 1 > MAX_OUTPUT_BYTES:
         raise CatalogOutputTooLargeError("catalog output exceeds 2 MiB")
@@ -918,20 +933,36 @@ def scan_catalog(
 _NOT_APPLICABLE = "not applicable"
 
 
+def _strip_enclosing_pair(value: str) -> str:
+    """Return ``value`` without the one backtick pair that wraps the whole value.
+
+    A pair comes off only when it encloses a value longer than two characters
+    and no other backtick lies between its ends, so two code spans and a
+    double-backticked word stay as written.
+    """
+    if (
+        len(value) > 2
+        and value.startswith("`")
+        and value.endswith("`")
+        and "`" not in value[1:-1]
+    ):
+        return value[1:-1]
+    return value
+
+
 def normalize_header_value(raw: str) -> str:
     """Return one raw header value without its bold-label residue or backticks.
 
     Removes a leading ``**`` and the spaces after it (the value of
-    ``**Label:** text`` arrives as ``** text``), trims, and drops exactly one
-    pair of enclosing backticks from a value longer than two characters.
+    ``**Label:** text`` arrives as ``** text``), trims, and drops the one pair
+    of backticks that wraps the whole value.  The pair is removed only when it
+    encloses the value and holds no other backtick, so a value made of several
+    code spans is returned as written.
     """
     value = raw
     if value.startswith("**"):
         value = value[2:].lstrip(" ")
-    value = value.strip()
-    if len(value) > 2 and value.startswith("`") and value.endswith("`"):
-        value = value[1:-1]
-    return value
+    return _strip_enclosing_pair(value.strip())
 
 
 def _is_branch_name(value: str) -> bool:
@@ -1050,9 +1081,7 @@ def _baseline_head(raw: str | None) -> BaselineHead:
     tokens = (normalize_header_value(raw) if raw is not None else "").split()
     if not tokens:
         return BaselineHead("absent", None)
-    token = tokens[0]
-    if len(token) > 2 and token.startswith("`") and token.endswith("`"):
-        token = token[1:-1]
+    token = _strip_enclosing_pair(tokens[0])
     if _COMMIT_ID.fullmatch(token):
         return BaselineHead("declared", token)
     return BaselineHead("invalid", None)

@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import inspect
 import json
 import os
@@ -363,6 +364,16 @@ class CatalogTests(TestCase):
             self.assertEqual(COMPLETE_ORACLE_BYTES, catalog.build_catalog(root))
             self.assertEqual(COMPLETE_ORACLE_BYTES, catalog.scan_catalog(root))
 
+    def test_build_catalog_takes_its_digest_from_the_shared_canonical_helper(self) -> None:
+        sentinel = "fictional-digest-sentinel"
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package(root, "Queue", "one", "# One\n")
+            with patch.object(catalog, "canonical_digest", return_value=sentinel) as digest:
+                rendered = catalog.build_catalog(root)
+            self.assertEqual(1, digest.call_count)
+            self.assertEqual(sentinel, json.loads(rendered)["catalog_digest"])
+
     def test_catalog_is_deterministic_and_declared_only(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -388,7 +399,7 @@ class CatalogTests(TestCase):
             self.assertNotIn("body secret", first)
             digest_input = dict(value)
             digest_input.pop("catalog_digest")
-            expected = catalog.sha256(
+            expected = hashlib.sha256(
                 json.dumps(digest_input, ensure_ascii=True, sort_keys=True,
                           separators=(",", ":")).encode()
             ).hexdigest()
@@ -1131,7 +1142,7 @@ class CatalogTests(TestCase):
                     digest_input = dict(value)
                     digest_input.pop("catalog_digest")
                     self.assertEqual(
-                        catalog.sha256(json.dumps(digest_input, sort_keys=True,
+                        hashlib.sha256(json.dumps(digest_input, sort_keys=True,
                                                    separators=(",", ":")).encode()).hexdigest(),
                         value["catalog_digest"],
                     )
@@ -1259,7 +1270,7 @@ def test_baseline_graph_retains_exact_serialized_bytes_and_relationship_proof():
         }
         digest_input = dict(value)
         digest_input.pop("catalog_digest")
-        assert value["catalog_digest"] == catalog.sha256(
+        assert value["catalog_digest"] == hashlib.sha256(
             json.dumps(digest_input, ensure_ascii=True, sort_keys=True,
                        separators=(",", ":")).encode()
         ).hexdigest()
@@ -1316,6 +1327,58 @@ def test_real_text_screening_truncates_on_code_point_boundary(tmp_path):
     assert entry["declared"] == {"title": "t" * 1024, "status": "a b", "target_project": "x y"}
     assert entry["reported_fields"] == [{"name": "Other", "value": "a b c"}, {"name": "Owner Note", "value": long_value[:1023]}]
     assert parse_catalog(value).as_dict() == value
+
+
+DECLARED_DISPLAY_CASES = [
+    ("bold label", "**Status:** queued\nTarget repo: `/srv/work/Fictional`\n", "queued", "Fictional"),
+    ("writer bold", "Status: **APPROVED** x\n", "**APPROVED** x", None),
+    ("spaced after label", "**Status:**  **APPROVED** x\n", "**APPROVED** x", None),
+    ("glued to label", "**Status:**queued\n", "**queued", None),
+    ("ticked", "Status: `queued`\n", "queued", None),
+    ("bold ticked target", "**Target repo:**`/srv/work/Other`\n", None, "Other"),
+]
+
+
+@pytest.mark.parametrize(
+    ("header", "status", "target_project"), [case[1:] for case in DECLARED_DISPLAY_CASES],
+    ids=[case[0] for case in DECLARED_DISPLAY_CASES],
+)
+def test_declared_values_show_only_unambiguous_decoration(tmp_path, header, status, target_project):
+    root = tmp_path / "specs"
+    package(root, "Queue", "item", f"# Item\n{header}")
+    rendered = catalog.scan_catalog(root)
+    value = json.loads(rendered)
+    declared = value["entries"][0]["declared"]
+    assert declared["status"] == status
+    assert declared["target_project"] == target_project
+    assert parse_catalog(rendered).as_dict() == value
+
+
+def test_reported_field_values_show_only_unambiguous_decoration(tmp_path):
+    root = tmp_path / "specs"
+    package(
+        root, "Queue", "item",
+        "# Item\n"
+        "Branch: `topic`\n"
+        f"Baseline: `{HEX40}`\n"
+        "Owner Note: see `x`\n"
+        "Approval: **APPROVED** 2026-08-27\n"
+        "Pair Note: `a` and `b`\n"
+        "Marker: ``\n"
+        "Emphasis: ** spaced\n",
+    )
+    rendered = catalog.scan_catalog(root)
+    value = json.loads(rendered)
+    assert value["entries"][0]["reported_fields"] == [
+        {"name": "Approval", "value": "**APPROVED** 2026-08-27"},
+        {"name": "Baseline", "value": HEX40},
+        {"name": "Branch", "value": "topic"},
+        {"name": "Emphasis", "value": "spaced"},
+        {"name": "Marker", "value": "``"},
+        {"name": "Owner Note", "value": "see `x`"},
+        {"name": "Pair Note", "value": "`a` and `b`"},
+    ]
+    assert parse_catalog(rendered).as_dict() == value
 
 
 def test_core_headers_and_exact_wire_shapes_include_default_relationships(tmp_path):
@@ -2139,13 +2202,11 @@ def test_scan_catalog_wire_is_unchanged_by_the_package_heads(tmp_path) -> None:
     assert "join" not in rendered
     entries = {entry["package_path"]: entry for entry in value["entries"]}
     bold = entries["Fictional/Drafts/bold"]
-    # The displayed basename keeps the baseline rule: a backticked value is not
-    # normalized here, only in the package heads.
-    assert bold["declared"]["target_project"] == "repo`"
+    assert bold["declared"]["target_project"] == "repo"
     assert entries["Fictional/Drafts/ticked"]["declared"]["target_project"] == "repo"
     assert bold["reported_fields"] == [{"name": "Branch", "value": "topic"}]
     assert entries["Fictional/Drafts/ticked"]["reported_fields"] == [
-        {"name": "Branch", "value": "`topic`"}
+        {"name": "Branch", "value": "topic"}
     ]
     assert entries["Fictional/Drafts/proposed"]["reported_fields"] == [
         {"name": "Branch", "value": "spec/x (proposed)"},
@@ -2171,7 +2232,8 @@ def test_scan_catalog_wire_is_unchanged_by_the_package_heads(tmp_path) -> None:
         ("`a`", "a"),
         ("``", "``"),
         ("`", "`"),
-        ("``x``", "`x`"),
+        ("``x``", "``x``"),
+        ("`a` and `b`", "`a` and `b`"),
         ("`topic", "`topic"),
         ("", ""),
     ],
@@ -2224,6 +2286,24 @@ def test_package_heads_judge_target_repo_by_the_host_absolute_form(tmp_path) -> 
         assert by_name["drive"].target_repo == catalog.TargetRepoHead("usable", "C:\\work\\repo")
 
 
+def test_package_heads_remove_only_the_pair_that_encloses_the_whole_value(tmp_path) -> None:
+    root = tmp_path / "specs"
+    native = tmp_path / "checkouts" / "repo"
+    package(
+        root, "Drafts", "two_spans",
+        "# Two spans\nTarget repo: `/fictional/one` and `/fictional/two`\n",
+    )
+    package(
+        root, "Drafts", "branch_note",
+        "# Branch note\nBranch: `not applicable` for `x`\n",
+    )
+    package(root, "Drafts", "bold_label", f"# Bold label\n**Target repo:**{native}\n")
+    by_name = _heads_by_name(catalog.scan_package_heads(root))
+    assert by_name["two_spans"].target_repo == catalog.TargetRepoHead("invalid", None)
+    assert by_name["branch_note"].branch == catalog.BranchHead("invalid", None)
+    assert by_name["bold_label"].target_repo == catalog.TargetRepoHead("usable", str(native))
+
+
 HEX40 = "0123456789abcdef0123456789abcdef01234567"
 HEX64 = "0123456789abcdef" * 4
 BASELINE_FORMS = {
@@ -2239,6 +2319,8 @@ BASELINE_FORMS = {
     "prefixed": (f"Baseline: main {HEX40}", catalog.BaselineHead("invalid", None)),
     "open_tick": (f"Baseline: `{HEX40}", catalog.BaselineHead("invalid", None)),
     "double_tick": (f"Baseline: ``{HEX40}`` (note)", catalog.BaselineHead("invalid", None)),
+    "ticked_with_note": (f"Baseline: `{HEX40}` see `x`", catalog.BaselineHead("declared", HEX40)),
+    "double_tick_bare": (f"Baseline: ``{HEX40}``", catalog.BaselineHead("invalid", None)),
     "empty": ("Baseline:", catalog.BaselineHead("absent", None)),
     "missing": (None, catalog.BaselineHead("absent", None)),
     "sanity": (f"Sanity Baseline: {HEX40}", catalog.BaselineHead("absent", None)),

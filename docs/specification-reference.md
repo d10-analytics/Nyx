@@ -41,10 +41,11 @@ ends with `.lock`, and is no longer than 1,024 UTF-16 code units. A value
 starting with `not applicable`, in any ASCII letter case, says the package has no
 branch. Any other value, such as `spec/fictional-project (proposed)`, is not a
 branch name and matches nothing. For `nyx checkouts`, a bold label or one pair of
-backticks around the value is tolerated for both fields; the browser's display of
-`Target repo` is unchanged and keeps a backtick. The core labels themselves stay plain, as
-described below. How a branch
-becomes a Code Status is described under
+backticks around the value is tolerated for both fields. The card's
+**Target Folder** shows the folder name without a bold-label residue or an
+enclosing backtick pair. A backticked absolute path therefore shows its bare
+folder name. The core labels themselves stay plain, as described below. How a
+branch becomes a Code Status is described under
 [Inspect checkouts](running-nyx.md#inspect-checkouts).
 
 ## File syntax and displayed terms
@@ -110,6 +111,15 @@ name breaks these rules; it does not shorten a long name. Names are compared
 case-insensitively for `A`–`Z`; the first occurrence with a nonempty value wins.
 Nyx keeps at most the first 64 distinct fields in header order and shortens long
 values.
+
+The board shows and searches the `Status` value and each reported field value
+without the decoration a writer put around the whole value. A leading `**`
+comes off when whitespace follows it, so `Status: ** queued` shows `queued`.
+One pair of backticks comes off when it encloses the whole value and holds no
+other backtick, so `` Branch: `topic` `` shows `topic`. A writer's own bold,
+such as `**APPROVED** 2026-08-27`, stays as written. Interior backticks, a value
+of two code spans, and a value of two characters or fewer also stay as written.
+
 Project and stage come from the work item's directory location.
 
 The project is the first directory below the configured workspace root, and the
@@ -123,26 +133,31 @@ or subdirectories there (for example `attachments/`), even when they contain a
 `spec.md` or a link.
 
 Nyx discovers safe direct project and stage directories even when they are not
-in the familiar lifecycle table. Names beginning with `.`, `Reference`, and
-`.pipeline` are reserved at their documented levels. Direct regular files such
-as `.gitkeep` are ignored, so they can preserve an empty project or stage in a
-versioned sample without creating a work item. Setup resolves a supplied workspace
-path to its literal root before saving it, while a catalog scan invoked directly
-with a linked or reparse root rejects that root. Every discovered structural
-directory must be literal: Nyx rejects symlinks and Windows reparse points before
-descent, including project, stage, grouping, work item, `Reference`, `Programs`,
-and UUID program directories. At the workspace, project, stage, and grouping
-levels, a link whose name ends in `.md` (case-sensitive) is instead treated as
-a document: it is not followed and does not make discovery incomplete, so a
-linked folder with such a name contributes no work items. Names that Nyx
-already rejects as unsafe keep their diagnostic. Grouping and work item folder
-names receive the same unsafe-name screening as project and stage names, and an
-entry whose path inside the workspace is too long to report safely (folder,
-file, or link, including an `.md` document link) is skipped with a diagnostic
-naming its parent folder and makes discovery incomplete. A link named `spec.md`
-or `program.md` where Nyx expects an anchor is treated as a nonregular anchor
-rather than as a document. Symlinked or reparse anchors are not read. This is
-a trusted-local input contract and does not claim hostile concurrent
+in the familiar lifecycle table. At the project and stage levels, names
+beginning with `.`, `Reference`, and `.pipeline` are reserved. `Reference` and
+`.pipeline` are also reserved in every folder below a stage, including grouping
+folders. The skip is silent: no work item inside such a folder is discovered,
+and discovery reports no problem for it. Below a stage, any other folder with a
+name beginning with `.`, such as `.drafts`, is scanned as an ordinary grouping
+folder. Direct regular files such as `.gitkeep` are ignored, so they can
+preserve an empty project or stage in a versioned sample without creating a
+work item. Setup resolves a supplied workspace path to its literal root before
+saving it, while a catalog scan invoked directly with a linked or reparse root
+rejects that root. Every discovered structural directory must be literal: Nyx
+rejects symlinks and Windows reparse points before descent, including project,
+stage, grouping, work item, `Reference`, `Programs`, and UUID program
+directories. At the workspace, project, stage, and grouping levels, a link
+whose name ends in `.md` (case-sensitive) is instead treated as a document: it
+is not followed and does not make discovery incomplete, so a linked folder with
+such a name contributes no work items. Names that Nyx already rejects as unsafe
+keep their diagnostic. Grouping and work item folder names receive the same
+unsafe-name screening as project and stage names, and an entry whose path
+inside the workspace is too long to report safely (folder, file, or link,
+including an `.md` document link) is skipped with a diagnostic naming its
+parent folder and makes discovery incomplete. A link named `spec.md` or
+`program.md` where Nyx expects an anchor is treated as a nonregular anchor
+rather than as a document. Symlinked or reparse anchors are not read. This is a
+trusted-local input contract and does not claim hostile concurrent
 path-substitution containment. Case is preserved literally; case-distinct
 siblings exist only where the host filesystem supports them, and Nyx does not
 normalize or alias their names.
