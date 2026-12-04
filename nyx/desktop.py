@@ -246,10 +246,6 @@ class DesktopSession:
         return self._switch_blocked
 
     @property
-    def switch_in_progress(self) -> bool:
-        return self._switch_in_progress
-
-    @property
     def switch_retryable(self) -> bool:
         return self._pending_switch is not None
 
