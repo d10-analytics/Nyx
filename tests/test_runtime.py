@@ -72,10 +72,6 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
         package.mkdir(parents=True)
         package.joinpath("spec.md").write_text("# Entry\n", encoding="utf-8")
         payload = catalog.scan_catalog(root)
-        application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
-        )
-        application.catalog_admitted = True
 
         class Workers:
             def __init__(self, value: bytes):
@@ -84,7 +80,12 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
             def fetch_catalog(self) -> bytes:
                 return self.value
 
-        application.workers = Workers(payload.encode("utf-8"))
+        application = runtime.ApplicationRuntime(
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=Workers(payload.encode("utf-8")),
+        )
+        application.catalog_admitted = True
         admitted = application._provider()
         assert admitted.schema_version == SCHEMA_VERSION
         assert admitted.configuration_revision is None
@@ -95,6 +96,17 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
         application.workers = Workers(json.dumps(legacy).encode("utf-8"))
         with pytest.raises(runtime.CatalogError, match="producer_protocol_error"):
             application._provider()
+
+
+def test_application_runtime_requires_a_caller_supplied_worker_manager():
+    with pytest.raises(TypeError, match="workers"):
+        runtime.ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+
+    manager = runtime.CatalogWorkerManager()
+    application = runtime.ApplicationRuntime(
+        port=0, deadline=time.monotonic() + 5, workers=manager
+    )
+    assert application.workers is manager
 
 
 def _transferred_claim_fd(path: Path) -> int:
@@ -582,6 +594,85 @@ def test_tcp_control_does_not_require_unix_socket_or_uid(monkeypatch):
         "version": 1, "capability": "secret", "command": "status"
     }
     connection.close.assert_called_once()
+
+
+def test_control_client_reads_a_reply_split_across_two_segments():
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    response = {"instance_id": "instance", "status": "ready", "url": runtime.URL}
+    line = json.dumps(response).encode()
+    middle = len(line) // 2
+    connection = Mock()
+    # The first segment stops inside the JSON document, and the bytes after the
+    # newline are not part of the reply line.
+    connection.recv.side_effect = [
+        line[:middle],
+        line[middle:] + b"\ntrailing bytes, not JSON",
+    ]
+    with patch.object(socket, "socket", return_value=connection):
+        assert runtime._send_control(instance, "status") == response
+    assert connection.recv.call_count == 2
+    connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b"x" * runtime.CONTROL_REQUEST_LIMIT, b""],
+    ids=["newline-less-over-bound", "closed-before-reply"],
+)
+def test_control_client_reports_a_missing_reply_as_unavailable_without_a_deadline(reply):
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    connection = Mock()
+    connection.recv.return_value = reply
+    with patch.object(socket, "socket", return_value=connection), pytest.raises(
+        runtime._ControlUnavailableError, match="did not respond"
+    ):
+        runtime._send_control(instance, "status")
+    # One read of the whole control-line bound ends the exchange.
+    connection.recv.assert_called_once_with(runtime.CONTROL_REQUEST_LIMIT)
+    connection.close.assert_called_once()
+
+
+def test_control_client_reports_a_close_after_a_published_deadline_as_a_timeout():
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    published_at = 1_000.0
+    clock = [published_at - 10.0]
+    connection = Mock()
+
+    def close_at(_limit: int) -> bytes:
+        # The peer drops the request when the published deadline passes.  The
+        # mocked clock advances instead of a real wait.
+        clock[0] = published_at + 5.0
+        return b""
+
+    connection.recv.side_effect = close_at
+    with patch.object(
+        runtime.time, "monotonic", side_effect=lambda: clock[0]
+    ), patch.object(socket, "socket", return_value=connection), pytest.raises(
+        runtime._ControlTimeoutError, match="deadline expired"
+    ):
+        runtime._send_control(
+            instance,
+            "stop",
+            timeout=30.0,
+            deadline=published_at,
+            deadline_ns=int(published_at * 1_000_000_000),
+        )
+    connection.recv.assert_called_once()
+    connection.close.assert_called_once()
+
+
+def test_control_line_reader_returns_the_line_without_its_newline_or_later_bytes():
+    connection = Mock()
+    connection.recv.side_effect = [b'{"stat', b'us":1}\ntrailing bytes, not JSON']
+    assert runtime._read_control_line(connection, time.monotonic() + 5, 32) == b'{"status":1}'
+    assert connection.recv.call_count == 2
+
+
+def test_control_line_reader_raises_a_timeout_when_its_deadline_has_passed():
+    connection = Mock()
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        runtime._read_control_line(connection, time.monotonic() - 1, 32)
+    connection.recv.assert_not_called()
 
 
 def test_readiness_publication_does_not_require_fchmod(monkeypatch):
@@ -1299,7 +1390,9 @@ def test_application_settings_save_conflict_and_restart_persistence():
         expected = _owner_schema_two(paths, specification_root)
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1320,7 +1413,9 @@ def test_application_settings_save_conflict_and_restart_persistence():
         assert application.shutdown(time.monotonic() + 2)
 
         restarted = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         restarted.capture_configuration(state.load_configuration(paths), paths)
         restarted.admit_catalog()
@@ -1337,7 +1432,9 @@ def test_application_settings_save_reports_pre_replace_failure_and_preserves_ord
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1354,7 +1451,9 @@ def test_application_settings_save_revalidates_after_post_replace_failure():
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1411,7 +1510,9 @@ def _settings_replaced_record_hook(paths, requested_order, replacement):
 def _settings_application(paths):
     initial = state.load_configuration(paths)
     application = runtime.ApplicationRuntime(
-        port=runtime.PORT, deadline=time.monotonic() + 5
+        port=runtime.PORT,
+        deadline=time.monotonic() + 5,
+        workers=runtime.CatalogWorkerManager(),
     )
     application.capture_configuration(initial, paths)
     application.admit_catalog()
@@ -1508,7 +1609,9 @@ def test_application_shutdown_drains_admitted_settings_write_and_rejects_later_a
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -3172,11 +3275,23 @@ def test_shutdown_does_not_remove_replaced_instance_record():
 
 
 @pytest.mark.parametrize(
-    "expiring_phase", ["http-shutdown", "connections-close", "http-close", "workers-close"]
+    "expiring_phase",
+    [
+        "settings-wait",
+        "pre-loop",
+        "http-shutdown",
+        "connections-close",
+        "connections-close-raises",
+        "http-close",
+        "http-close-raises",
+        "daemon-pre-call",
+        "workers-close",
+    ],
 )
 def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
     events: list[str] = []
     clock = [1.0]
+    server_close_calls = 0
 
     def phase(name: str) -> None:
         events.append(name)
@@ -3188,14 +3303,31 @@ def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
             phase("http-shutdown")
 
         def close_active_connections(self):
+            if expiring_phase == "connections-close-raises":
+                events.append("connections-close")
+                raise OSError("accepted socket close failed")
             phase("connections-close")
 
         def server_close(self):
+            nonlocal server_close_calls
+            server_close_calls += 1
+            if expiring_phase == "http-close-raises":
+                events.append("http-close")
+                raise OSError("listener close failed")
             phase("http-close")
 
     class Control:
         def close(self):
             events.append("control-close")
+
+    def close_admission() -> None:
+        if expiring_phase == "pre-loop":
+            clock[0] = 2.0
+
+    def expire_settings_wait(timeout=None) -> bool:
+        if expiring_phase == "settings-wait":
+            clock[0] = 2.0
+        return True
 
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
@@ -3208,15 +3340,29 @@ def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
             daemon.server = Server()
             daemon.control = Control()
             daemon.published_record = runtime._record_snapshot(record)
-            with patch.object(daemon.workers, "close_admission"), patch.object(
+            application = daemon.application
+            if expiring_phase == "settings-wait":
+                application._settings_active = 1
+            requested_deadline = 0.5 if expiring_phase == "daemon-pre-call" else 2.0
+            with patch.object(
+                daemon.workers, "close_admission", side_effect=close_admission
+            ), patch.object(
                 daemon.workers,
                 "close",
                 side_effect=lambda deadline: phase("workers-close") or True,
+            ), patch.object(
+                application._settings_condition,
+                "wait",
+                side_effect=expire_settings_wait,
             ), patch.object(runtime.time, "monotonic", side_effect=lambda: clock[0]):
-                assert daemon.shutdown(deadline=2.0) == "timeout"
+                assert daemon.shutdown(deadline=requested_deadline) == "timeout"
             assert record.read_bytes() == b"owned-record"
             assert "control-close" not in events
-            assert events[-1] == expiring_phase
+            if expiring_phase == "workers-close":
+                assert events[-1] == expiring_phase
+            else:
+                assert events == ["http-shutdown", "connections-close", "http-close"]
+                assert server_close_calls == 1
         finally:
             os.close(lease_fd)
 
@@ -3240,7 +3386,7 @@ def test_terminal_shutdown_cannot_timeout_after_removing_owned_record():
             daemon.published_record = runtime._record_snapshot(record)
             with patch.object(daemon.workers, "close_admission"), patch.object(
                 daemon.workers, "close", return_value=True
-            ), patch.object(runtime.time, "monotonic", side_effect=[1, 1, 1, 1, 2]):
+            ), patch.object(runtime.time, "monotonic", side_effect=[1, 1, 1, 2]):
                 assert daemon.shutdown(deadline=2.0) == "stopped"
             assert not record.exists()
             assert events == ["control-close"]
@@ -5224,93 +5370,55 @@ def test_observe_runtime_rechecks_absent_runtime_before_reporting_stopped():
         assert paths.runtime_directory.joinpath("operation.lock").exists()
 
 
-def test_observe_runtime_requires_same_uid_before_sending_capability():
+def test_observe_runtime_rejects_a_status_reply_from_another_instance():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
-        if os.name == "nt":
-            lease_fd, lease = _held_lease(paths)
-            instance, listener = _tcp_control_record(paths)
-            received: list[bytes] = []
-
-            def serve_tcp() -> None:
-                connection, _ = listener.accept()
-                with connection:
-                    received.append(connection.recv(4096))
-                    connection.sendall(
-                        (
-                            json.dumps(
-                                {
-                                    "status": "ready",
-                                    "instance_id": instance.instance_id,
-                                    "url": runtime.URL,
-                                }
-                            )
-                            + "\n"
-                        ).encode()
-                    )
-
-            server = threading.Thread(target=serve_tcp)
-            server.start()
-            try:
-                with patch.object(
-                    runtime, "_peer_uid", side_effect=AssertionError("TCP has no UID probe")
-                ):
-                    observed = _observe(paths)
-            finally:
-                listener.close()
-                server.join(timeout=3)
-                lease.close()
-                os.close(lease_fd)
-            assert observed.status == "running"
-            assert instance.capability.encode("utf-8") in b"".join(received)
-            return
-
-        control_path = paths.account_home.parent / "peer-control.sock"
-        instance = _write_runtime_record(paths, control="local-peer-control")
         lease_fd, lease = _held_lease(paths)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            listener.bind(str(control_path))
+            instance, listener = _tcp_control_record(paths)
         except PermissionError:
-            listener.close()
             lease.close()
             os.close(lease_fd)
             pytest.skip("sandbox does not permit local control sockets")
-        listener.listen(1)
-        listener.settimeout(3)
-        received: list[bytes] = []
+
+        listener.settimeout(1)
+        requests: list[dict[str, object]] = []
+        foreign_instance = instance.instance_id + "-elsewhere"
 
         def serve() -> None:
-            try:
-                connection, _ = listener.accept()
-            except TimeoutError:
-                return
+            connection, _ = listener.accept()
             with connection:
-                connection.settimeout(2)
-                try:
-                    received.append(connection.recv(1024))
-                except TimeoutError:
-                    received.append(b"")
+                connection.settimeout(1)
+                requests.append(json.loads(connection.recv(4096).splitlines()[0]))
+                connection.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "status": "ready",
+                                "instance_id": foreign_instance,
+                                "url": runtime.URL,
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
 
         server = threading.Thread(target=serve)
         server.start()
         try:
-            with patch.object(
-                runtime, "_parse_control_endpoint", return_value=(socket.AF_UNIX, str(control_path))
-            ), patch.object(
-                runtime, "_peer_uid", return_value=state._current_uid() + 1
-            ), patch.object(runtime.os, "getuid", return_value=state._current_uid(), create=True):
-                observed = _observe(paths)
+            observed = _observe(paths)
         finally:
             server.join(timeout=3)
             listener.close()
             lease.close()
             os.close(lease_fd)
-        assert observed.status == "unknown"
         assert not server.is_alive()
+        assert observed.status == "unknown", (observed.diagnostic, requests)
         assert observed.diagnostic == runtime.RUNTIME_CONTROL_IDENTITY_MISMATCH
-        assert received == [b""]
-        assert instance.capability.encode("utf-8") not in b"".join(received)
+        assert observed.url is None
+        assert requests == [
+            {"version": 1, "capability": instance.capability, "command": "status"}
+        ]
 
 
 def test_observe_runtime_accepts_authenticated_ready_control_and_rechecks_state():
@@ -5694,11 +5802,12 @@ def test_worker_retains_no_bytes_beyond_stream_caps_and_completes_readers():
 
 def test_worker_maps_eof_before_nonzero_exit_and_reaps_child():
     cases = (
-        (3, "producer_output_too_large"),
+        (3, "producer_failed"),
         (4, "producer_unavailable"),
         (5, "producer_failed"),
         (6, "producer_failed"),
         (7, "producer_failed"),
+        (8, "producer_output_too_large"),
     )
     for exit_code, expected in cases:
         manager = runtime.CatalogWorkerManager(

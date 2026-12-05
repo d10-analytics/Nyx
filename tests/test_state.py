@@ -302,9 +302,22 @@ def test_stage_order_revision_changes_only_for_validated_configuration_bytes():
             with pytest.raises(state.StageOrderError):
                 state.save_configuration_owned(
                     workspace,
-                    stage_orders={str(workspace.resolve()): ["Testing", "Testing"]},
+                    stage_order=["Testing", "Testing"],
                     paths=paths,
                 )
+            for map_keyword in ("stage_orders", "completed_stages"):
+                with pytest.raises(TypeError):
+                    state.save_configuration_owned(
+                        workspace,
+                        paths=paths,
+                        **{map_keyword: {str(workspace.resolve()): ["Testing"]}},
+                    )
+                with pytest.raises(TypeError):
+                    state.validate_configuration_candidate(
+                        workspace,
+                        paths=paths,
+                        **{map_keyword: {str(workspace.resolve()): ["Testing"]}},
+                    )
             assert paths.config_file.read_bytes() == before
 
 

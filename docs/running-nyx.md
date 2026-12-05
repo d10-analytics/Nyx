@@ -627,7 +627,8 @@ fails with one category, and each clears in its own way:
 - `checkouts_timeout`: the collection did not finish within its budget
   of 60 seconds; it clears when a later collection finishes in time.
 - `checkouts_output_too_large`: the collection's document exceeded the 2 MiB
-  bound; it clears when a later collection's document fits.
+  bound; it clears when a later collection's document fits. A collection worker
+  that crashes reports `checkouts_failed` instead.
 - `checkouts_protocol_error`: the collection returned a document Nyx could not
   read; it clears when a later collection returns a valid one.
 
@@ -1835,9 +1836,9 @@ repeatable browser session; it does not add a permanent screenshot framework.
   catalog. Usually the workspace's catalog is larger than the 2 MiB catalog
   limit; reduce the number of work items and folders in the workspace, then
   refresh. The browser keeps any board it already shows. The same report also
-  appears when the catalog worker writes too much diagnostic output or, on
-  Windows, aborts, so if a small workspace keeps reporting it, the cause is a
-  worker failure rather than the workspace's size.
+  appears when the catalog worker writes too much diagnostic output. A worker
+  that crashes reports `producer_failed`, so `producer_output_too_large` on a
+  small workspace points to excess diagnostic output.
 - **`nyx --status` prints `Configuration: unavailable`:** Nyx cannot read the
   account configuration, and `nyx --setup` does not repair an existing
   unreadable record. Run `nyx --stop`, then either restore

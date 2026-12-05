@@ -152,9 +152,17 @@ class ApplicationRuntime:
         deadline: Deadline,
         server_factory: ServerFactory = _create_application_server,
         thread_factory: ThreadFactory = threading.Thread,
-        workers: CatalogWorkerManager | None = None,
+        workers: CatalogWorkerManager,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Configure one application owner.
+
+        The caller supplies ``workers``, and that manager owns worker
+        containment, including any parent-liveness descriptor its host
+        arranged.  This runtime closes worker admission and the manager on
+        shutdown; it never builds a manager of its own.
+        """
+
         self.port = port
         self._deadline_source = deadline
         self._server_factory = server_factory
@@ -162,7 +170,7 @@ class ApplicationRuntime:
         self._clock = clock
         self.server: TrackerServer | Any | None = None
         self.http_thread: threading.Thread | Any | None = None
-        self.workers = workers or CatalogWorkerManager()
+        self.workers = workers
         self.catalog_admitted = False
         self._settings_paths: state.StatePaths | None = None
         self._configuration: state.Configuration | None = None
@@ -436,7 +444,7 @@ class ApplicationRuntime:
                     raise
                 except state.ConfigurationCommitVerificationError:
                     return self._reconcile_settings_write(
-                        current, requested, holds, shape, announce
+                        current, paths, requested, holds, shape, announce
                     )
                 except state.ConfigurationError:
                     # A pre-replacement error leaves the old record in place.
@@ -456,14 +464,12 @@ class ApplicationRuntime:
     def _reconcile_settings_write(
         self,
         previous: state.Configuration,
+        paths: state.StatePaths,
         requested: Any,
         holds: Callable[[state.Configuration, Any], bool],
         shape: Callable[[state.Configuration | None, str], dict[str, object]],
         announce: Callable[[], None] | None,
     ) -> dict[str, object]:
-        paths = self._settings_paths
-        if paths is None:
-            return shape(None, "reload-needed")
         try:
             reloaded = state.revalidate_configuration(paths)
         except state.StateError:
@@ -910,35 +916,42 @@ class ApplicationRuntime:
         The checkout queue closes before the settings wait, so no run can start
         while cleanup is under way and the waiter of a run that never starts is
         told it was cancelled.  The accepted sockets close before the listener
-        so a kept-alive handler stops waiting, and the listener is released even
-        when parsed request work does not drain inside the deadline: the
-        caller's precondition is the released port, so an undrained request is
-        reported through the result instead of by skipping the listener close.
-        A checkout run thread still alive at the deadline reports the same way
-        and a retried call repeats the join.  An expired deadline still stops
-        before the next cleanup phase begins.
+        so a kept-alive handler stops waiting, and the three non-blocking server
+        phases always run while the runtime holds a server, so a stop that runs
+        out of time still stops serving and releases the listener: the port is
+        the caller's precondition, and a phase that raises is reported through
+        the result without skipping the later server phases.  The deadline
+        therefore gates only the phases that can block: the settings wait stops
+        waiting at it, and the handler join, worker close and checkout-run join
+        do not begin once it has passed, so parsed request work or a checkout
+        run thread still unfinished is reported through the result and a
+        retried call repeats the join.
         """
 
         self.catalog_admitted = False
         self._close_checkouts_queue()
-        if not self._close_settings_admission(deadline):
-            return False
-        self.workers.close_admission()
+        settings_closed = self._close_settings_admission(deadline)
+        if settings_closed:
+            self.workers.close_admission()
         drained = True
+        server_closed = True
         if self.server is not None:
-            if time.monotonic() >= deadline:
-                return False
-            self.server.shutdown()
-            if time.monotonic() >= deadline:
-                return False
-            self.server.close_active_connections()
-            if time.monotonic() >= deadline:
-                return False
-            drained = self._join_server_handlers(deadline)
+            for cleanup in (
+                self.server.shutdown,
+                self.server.close_active_connections,
+            ):
+                try:
+                    cleanup()
+                except Exception:
+                    server_closed = False
+            if time.monotonic() < deadline:
+                drained = self._join_server_handlers(deadline)
             try:
                 self.server.server_close()
             except Exception:
-                return False
+                server_closed = False
+        if not settings_closed or not server_closed:
+            return False
         if time.monotonic() >= deadline:
             return False
         workers_closed = self.workers.close(deadline)

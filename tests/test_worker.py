@@ -461,7 +461,7 @@ def test_worker_reports_oversized_catalog_with_size_status() -> None:
             with patch.object(worker.sys, "stdout", stdout), patch.object(
                 catalog, "MAX_OUTPUT_BYTES", 10
             ):
-                assert worker._worker_main() == 3
+                assert worker._worker_main() == 8
         assert stdout.buffer.writes == []
         assert stdout.buffer.flush_count == 0
 

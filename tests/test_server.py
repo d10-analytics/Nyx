@@ -103,22 +103,6 @@ def valid_catalog():
     return parse_catalog(raw_catalog())
 
 
-def test_default_provider_uses_real_scanner_and_emits_every_stage(tmp_path, monkeypatch):
-    stages = ("Archive", "Awaiting_Retrospective", "Done", "In_Progress",
-              "Needs_Fixes", "Queue", "Under_Development")
-    for stage in stages:
-        package = tmp_path / "Fictional" / stage / "item"
-        package.mkdir(parents=True)
-        (package / "spec.md").write_text(f"# {stage}\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    result = server._default_provider().as_dict()
-    assert result["terminal_stages"] == []
-    assert [entry["package_path"] for entry in result["entries"]] == [
-        f"Fictional/{stage}/item" for stage in stages
-    ]
-    assert all("board_visible" not in entry for entry in result["entries"])
-
-
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -190,6 +174,7 @@ class RunningServer:
             self.application = ApplicationRuntime(
                 port=0,
                 deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
             )
             if hasattr(settings, "get_settings"):
                 self.application.get_settings = settings.get_settings
@@ -325,7 +310,7 @@ def test_occupied_numeric_bind_closes_failed_socket_without_reverse_dns():
         ), patch.object(
             socket, "gethostbyaddr", side_effect=AssertionError("reverse DNS forbidden")
         ), pytest.raises(OSError):
-            create_server(port=port)
+            create_server(StubClient(catalog=valid_catalog()), port=port)
         assert len(created) == 1
         assert created[0].fileno() == -1
         assert occupant.getsockname() == ("127.0.0.1", port)
@@ -349,7 +334,7 @@ def test_create_server_does_not_co_bind_a_port_held_by_a_default_listener():
         listener.listen(1)
         port = listener.getsockname()[1]
         try:
-            created = create_server(port=port)
+            created = create_server(StubClient(catalog=valid_catalog()), port=port)
         except OSError:
             return
         try:
@@ -362,6 +347,13 @@ def test_create_server_does_not_co_bind_a_port_held_by_a_default_listener():
             raise PortCoBindDefect(f"create_server co-bound 127.0.0.1:{port}")
         finally:
             created.server_close()
+
+
+def test_standalone_server_constructors_require_a_provider():
+    with pytest.raises(TypeError, match="provider"):
+        create_server()
+    with pytest.raises(TypeError, match="provider"):
+        server.TrackerServer()
 
 
 class _SendObserver:
@@ -945,7 +937,11 @@ def _checkouts_double_envelope():
 
 
 def test_application_checkouts_route_serves_an_installed_provider_double():
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     envelope = _checkouts_double_envelope()
     application.get_checkouts = lambda: envelope
     with RunningServer(StubClient(catalog=valid_catalog()), application) as port:
@@ -956,7 +952,11 @@ def test_application_checkouts_route_serves_an_installed_provider_double():
 
 
 def test_application_checkouts_route_maps_an_unexpected_provider_failure():
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
 
     def fail():
         raise RuntimeError("private capture details")
@@ -989,7 +989,11 @@ def test_real_application_settings_http_rejects_stale_and_invalid_writes_and_pre
             initial = state.setup(specification_root)
             paths = state.state_paths()
 
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         try:
@@ -1087,7 +1091,11 @@ def test_real_application_settings_http_rejects_stale_and_invalid_writes_and_pre
         finally:
             assert application.shutdown(time.monotonic() + 2)
 
-        restarted = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        restarted = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         restarted.capture_configuration(state.load_configuration(paths), paths)
         restarted.admit_catalog()
         try:
@@ -1114,7 +1122,11 @@ def test_real_application_settings_http_revalidates_after_commit_verification_fa
             initial = state.setup(specification_root)
             paths = state.state_paths()
 
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         original_verify = state._verify_record
@@ -1174,7 +1186,11 @@ def _settings_http_replaced_record(root: Path, replacement):
         paths = state.state_paths()
     replacement_bytes = replacement(initial)
 
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     application.capture_configuration(initial, paths)
     application.admit_catalog()
     original_verify = state._verify_record
@@ -1302,7 +1318,11 @@ def _checkout_settings_world(
             (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
         )
         configuration = state.load_configuration(paths)
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     application.capture_configuration(configuration, paths)
     if admitted:
         application.admit_catalog()
@@ -2703,11 +2723,14 @@ def test_owned_shutdown_releases_the_listener_when_request_work_does_not_drain()
             connection = open_connection(port)
             connection.sendall(raw_request(port, "GET /api/catalog HTTP/1.1"))
             assert wait_for(lambda: running.server._request_work == 1, 5)
-            # The undrained request keeps the shutdown result retryable. The
-            # budget must outlast the listener's serve_forever poll interval,
-            # which stopping the accept loop can wait out in full; a smaller
-            # budget expires before the listener close and the port stays bound.
-            assert running.application.shutdown(time.monotonic() + 2) is False
+            # The undrained request keeps the shutdown result retryable. A
+            # budget that has already expired at an earlier point would still
+            # release the port, but this test proves the handler join itself
+            # runs out the budget, so the budget must outlast the stop: the
+            # listener's serve_forever loop can wait out one full poll interval
+            # before it returns, and the join then waits for the stuck request
+            # until the remaining budget is gone.
+            assert running.application.shutdown(time.monotonic() + 0.5) is False
             # The caller's precondition still holds: the released port is
             # usable while the stuck request is reported through the result.
             assert running.server.socket.fileno() == -1
@@ -2722,6 +2745,20 @@ def test_owned_shutdown_releases_the_listener_when_request_work_does_not_drain()
             if running.application.server is not None:
                 assert running.application.shutdown(time.monotonic() + 5)
                 running.application.server = None
+
+
+def test_owned_shutdown_releases_the_listener_when_the_deadline_has_passed():
+    """An expired stop releases the port, and a later budget finishes cleanup."""
+    running = RunningServer(StubClient(catalog=valid_catalog()), SettingsStub())
+    try:
+        assert running.application.shutdown(time.monotonic()) is False
+        assert running.server.socket.fileno() == -1
+        assert running.application.shutdown(time.monotonic() + 5) is True
+        running.application.server = None
+    finally:
+        if running.application.server is not None:
+            assert running.application.shutdown(time.monotonic() + 5)
+            running.application.server = None
 
 
 @pytest.mark.parametrize(
@@ -3038,7 +3075,11 @@ def test_running_board_serves_and_saves_after_a_stored_workspace_is_moved():
         home_patch, uid_patch = scenario["home_patches"]
         with home_patch, uid_patch:
             configuration = state.load_configuration(paths)
-            application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+            application = ApplicationRuntime(
+                port=0,
+                deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
+            )
             application.capture_configuration(configuration, paths)
             application.admit_catalog()
             try:
@@ -3078,7 +3119,11 @@ def test_deep_stored_record_and_deep_request_body_get_complete_responses():
         with patch.object(state, "resolve_account_home", return_value=home):
             initial = state.setup(specification_root)
             paths = state.state_paths()
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         deep = deep_array(DEEP_LEVELS)
@@ -3121,7 +3166,11 @@ def test_board_holding_a_configuration_from_before_the_move_still_serves_and_sav
         paths = scenario["paths"]
         home_patch, uid_patch = scenario["home_patches"]
         with home_patch, uid_patch:
-            application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+            application = ApplicationRuntime(
+                port=0,
+                deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
+            )
             # The board captured B's configuration before A was moved and relinked.
             application.capture_configuration(scenario["config_b"], paths)
             application.admit_catalog()
@@ -3179,7 +3228,11 @@ def test_real_settings_http_save_preserves_checkout_settings():
             ).encode("utf-8")
         )
         initial = state.load_configuration(paths)
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         with RunningServer(StubClient(catalog=valid_catalog()), application) as port:

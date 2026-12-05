@@ -25,7 +25,7 @@ from .app_runtime import (
     ApplicationRuntime,
 )
 from .models import Catalog
-from .server import CatalogError, TrackerServer, create_server  # noqa: F401
+from .server import CatalogError, TrackerServer  # noqa: F401
 from .worker import (
     CatalogWorkerManager,
     WorkerError,
@@ -502,11 +502,6 @@ def _lease_lock(
     return _FileLock(paths.runtime_directory / "lease.lock", timeout=timeout, deadline=deadline)
 
 
-def _control_name() -> str:
-    uid = getattr(os, "getuid", lambda: 0)()
-    return f"\x00nyx-control-{uid}"
-
-
 def _control_endpoint(port: int) -> str:
     return f"127.0.0.1:{port}"
 
@@ -691,12 +686,34 @@ def _remove_stale_instance(
         raise RuntimeErrorBase("Nyx stale instance record cannot be removed") from error
 
 
-def _peer_uid(connection: socket.socket) -> int | None:
-    try:
-        raw = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        return int.from_bytes(raw[4:8], "little")
-    except (AttributeError, OSError):
-        return None
+def _read_control_line(
+    connection: socket.socket, expires_at: float, limit: int
+) -> bytes | None:
+    """Read one newline-terminated control line within the byte and time bounds.
+
+    Returns the line without its newline, or ``None`` when the peer closes
+    early or the line exceeds ``limit`` bytes (newline included).  Bytes after
+    the newline are discarded.  Each ``recv`` gets only the time that remains, so
+    a trickling sender cannot extend the exchange, and a deadline that passes
+    before a newline raises ``TimeoutError`` so the caller can report a timeout
+    rather than a missing reply.
+    """
+
+    buffer = b""
+    while True:
+        remaining = expires_at - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("control line deadline expired")
+        if len(buffer) >= limit:
+            return None
+        connection.settimeout(remaining)
+        chunk = connection.recv(limit - len(buffer))
+        if not chunk:
+            return None
+        buffer += chunk
+        newline = buffer.find(b"\n")
+        if newline >= 0:
+            return buffer[:newline]
 
 
 def _send_control(
@@ -707,7 +724,12 @@ def _send_control(
     deadline: float | None = None,
     deadline_ns: int | None = None,
 ) -> dict[str, Any]:
-    """Send one authenticated command, checking the peer before its capability."""
+    """Send one authenticated command and verify the identity of its reply.
+
+    Two gates run.  The request carries the capability token that the daemon
+    compares before it answers, and the reply must repeat this instance's
+    ``instance_id`` before any field of it is used.
+    """
 
     def remaining() -> float:
         value = timeout if deadline is None else min(timeout, deadline - time.monotonic())
@@ -727,20 +749,20 @@ def _send_control(
         connection = socket.socket(family, socket.SOCK_STREAM)
         connection.settimeout(remaining())
         connection.connect(address)
-        if family == getattr(socket, "AF_UNIX", None) and _peer_uid(connection) != os.getuid():
-            raise _ControlIdentityError("control peer identity did not match")
         connection.settimeout(remaining())
         payload = {"version": 1, "capability": instance.capability, "command": command}
         if deadline_ns is not None:
             payload["deadline_ns"] = deadline_ns
         connection.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode())
         connection.settimeout(remaining())
-        data = connection.recv(8192)
-        if not data:
+        line = _read_control_line(
+            connection, time.monotonic() + remaining(), CONTROL_REQUEST_LIMIT
+        )
+        if line is None:
             if published_deadline_passed():
                 raise _ControlTimeoutError("control deadline expired")
             raise _ControlUnavailableError("control did not respond")
-        response = json.loads(data.splitlines()[0])
+        response = json.loads(line)
         if not isinstance(response, dict):
             raise _ControlUnavailableError("control response was malformed")
         if response.get("instance_id") != instance.instance_id:
@@ -1260,27 +1282,15 @@ class _Daemon:
     def _read_control_request(
         self, connection: socket.socket, expires_at: float
     ) -> bytes | None:
-        """Read one newline-terminated request line within the byte and time bounds.
+        """Read one control request line within the control byte and time bounds.
 
         Returns the line without its newline, or ``None`` when the peer closes
-        early, exceeds ``CONTROL_REQUEST_LIMIT`` bytes (newline included), or
-        outlasts the connection deadline.  Each ``recv`` gets only the time
-        that remains, so a trickling sender cannot extend the connection.
+        early or the line exceeds ``CONTROL_REQUEST_LIMIT`` bytes (newline
+        included).  A connection whose deadline passes before a newline raises
+        ``TimeoutError``; the connection handler drops it.
         """
 
-        buffer = b""
-        while True:
-            remaining = expires_at - time.monotonic()
-            if remaining <= 0 or len(buffer) >= CONTROL_REQUEST_LIMIT:
-                return None
-            connection.settimeout(remaining)
-            chunk = connection.recv(CONTROL_REQUEST_LIMIT - len(buffer))
-            if not chunk:
-                return None
-            buffer += chunk
-            newline = buffer.find(b"\n")
-            if newline >= 0:
-                return buffer[:newline]
+        return _read_control_line(connection, expires_at, CONTROL_REQUEST_LIMIT)
 
     def _handle_control_connection(self, connection: socket.socket, accepted_at: float) -> None:
         """Serve one control connection; no failure here may end the accept loop."""
@@ -1444,9 +1454,6 @@ class _Daemon:
                 self.stop_requested.set()
                 while True:
                     active_deadline = self._current_shutdown_deadline()
-                    if time.monotonic() >= active_deadline:
-                        self.shutdown_result = "timeout"
-                        return self.shutdown_result
                     if self.application.shutdown(active_deadline):
                         break
                     if self._current_shutdown_deadline() <= active_deadline:

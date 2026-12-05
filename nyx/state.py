@@ -1143,9 +1143,7 @@ def validate_configuration_candidate(
     specification_root: str | os.PathLike[str],
     *,
     paths: StatePaths | None = None,
-    stage_orders: Mapping[str, Iterable[str]] | object = _OMITTED,
     stage_order: Iterable[str] | object = _OMITTED,
-    completed_stages: Mapping[str, Iterable[str]] | object = _OMITTED,
     completed_stage_names: Iterable[str] | object = _OMITTED,
     checkout_folders: Iterable[str] | object = _OMITTED,
     github_lookup: bool | object = _OMITTED,
@@ -1157,41 +1155,18 @@ def validate_configuration_candidate(
     current: Configuration | None = None
     if _lstat(selected_paths.config_file) is not None:
         current = load_configuration(selected_paths)
-    if stage_orders is not _OMITTED and stage_order is not _OMITTED:
-        raise StageOrderError("provide stage_orders or stage_order, not both")
-    if completed_stages is not _OMITTED and completed_stage_names is not _OMITTED:
-        raise CompletedStageError("provide completed_stages or completed_stage_names, not both")
     if checkout_folders is _OMITTED and github_lookup is not _OMITTED:
         raise ConfigurationError(
             "Nyx configuration checkout folders must accompany the GitHub lookup"
         )
-    if stage_orders is _OMITTED:
-        validated_orders = {} if current is None else dict(current.stage_orders or {})
-    else:
-        validated_orders = {} if current is None else dict(current.stage_orders or {})
-        for order_root, order in _validate_stage_orders(stage_orders).items():
-            if order:
-                validated_orders[order_root] = order
-            else:
-                # An empty current-root sequence is the persisted Reset
-                # operation.  It removes only that workspace's preference.
-                validated_orders.pop(order_root, None)
+    validated_orders = {} if current is None else dict(current.stage_orders or {})
     if stage_order is not _OMITTED:
         validated_order = _validate_stage_order(stage_order)
         if validated_order:
             validated_orders[str(root)] = validated_order
         else:
             validated_orders.pop(str(root), None)
-    if completed_stages is _OMITTED:
-        validated_completed = {} if current is None else dict(current.completed_stages or {})
-    else:
-        validated_completed = {} if current is None else dict(current.completed_stages or {})
-        assert isinstance(completed_stages, Mapping)
-        for policy_root, names in _validate_completed_stages(completed_stages).items():
-            validated_completed[policy_root] = names
-        for policy_root, names in completed_stages.items():
-            if not _validate_completed_stage_names(names):
-                validated_completed.pop(_canonical_order_root(policy_root), None)
+    validated_completed = {} if current is None else dict(current.completed_stages or {})
     if completed_stage_names is not _OMITTED:
         validated_names = _validate_completed_stage_names(completed_stage_names)
         if validated_names:
@@ -1219,9 +1194,7 @@ def save_configuration_owned(
     paths: StatePaths | None = None,
     deadline: float | None = None,
     deadline_ns: int | None = None,
-    stage_orders: Mapping[str, Iterable[str]] | object = _OMITTED,
     stage_order: Iterable[str] | object = _OMITTED,
-    completed_stages: Mapping[str, Iterable[str]] | object = _OMITTED,
     completed_stage_names: Iterable[str] | object = _OMITTED,
     checkout_folders: Iterable[str] | object = _OMITTED,
     github_lookup: bool | object = _OMITTED,
@@ -1242,9 +1215,7 @@ def save_configuration_owned(
     candidate = validate_configuration_candidate(
         specification_root,
         paths=selected_paths,
-        stage_orders=stage_orders,
         stage_order=stage_order,
-        completed_stages=completed_stages,
         completed_stage_names=completed_stage_names,
         checkout_folders=checkout_folders,
         github_lookup=github_lookup,

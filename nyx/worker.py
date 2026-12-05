@@ -55,9 +55,14 @@ _READ_CHUNK_BYTES = 64 * 1024
 WORKER_EXECUTABLE_NAME = "NyxWorker"
 WORKER_HELPER_DIRECTORY = "NyxWorker"
 # Categories for a worker's nonzero exit status; any other status is a failure.
+# Status 8 is the worker's oversized-document status.  Status 3 is the abort
+# status on Windows, where the C runtime's abort() exits with 3.  On Linux and
+# macOS an abort raises SIGABRT, so the child's return code is negative.  Both
+# forms keep a crash in the general failure category, so status 3 stays out of
+# this table.
 _EXIT_STATUS_CATEGORIES = {
-    3: "producer_output_too_large",
     4: "producer_unavailable",
+    8: "producer_output_too_large",
 }
 # The manager's terminal reasons, translated for the checkouts kind only.  It is
 # a closed set: a checkouts caller must never see a catalog kind's category, so
@@ -589,7 +594,7 @@ def _run_catalog() -> int:
     except (state.ConfigurationError, state.AccountHomeError, state.UnsupportedPlatformError):
         return 4
     except CatalogOutputTooLargeError:
-        return 3
+        return 8
     except (OSError, ValueError, UnicodeError):
         return 5
     except Exception:  # noqa: BLE001 - worker boundary has a category-safe envelope
@@ -635,7 +640,7 @@ def _run_checkouts(*, network: bool, deadline_ms: int) -> int:
         sys.stdout.buffer.flush()
         return 0
     except checkouts.CheckoutsOutputTooLargeError:
-        return 3
+        return 8
     except (OSError, ValueError, UnicodeError):
         return 5
     except Exception:  # noqa: BLE001 - worker boundary has a category-safe envelope

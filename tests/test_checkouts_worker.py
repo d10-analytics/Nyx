@@ -401,28 +401,35 @@ def test_without_the_deadline_pass_through_the_fetch_reports_a_timeout(
 
 
 @pytest.mark.parametrize(
-    ("failure", "category"),
+    ("script", "category"),
     [
         (
-            "raise checkouts.CheckoutsOutputTooLargeError("
-            "'checkouts output exceeds 2 MiB')",
+            "from nyx import checkouts, worker\n"
+            "def fail(*_args, **_kwargs):\n"
+            "    raise checkouts.CheckoutsOutputTooLargeError("
+            "'checkouts output exceeds 2 MiB')\n"
+            "checkouts.collect_checkouts = fail\n"
+            "raise SystemExit(worker.worker_entrypoint())\n",
             "checkouts_output_too_large",
         ),
-        ("raise OSError('no scratch directory')", "checkouts_failed"),
+        (
+            "from nyx import checkouts, worker\n"
+            "def fail(*_args, **_kwargs):\n"
+            "    raise OSError('no scratch directory')\n"
+            "checkouts.collect_checkouts = fail\n"
+            "raise SystemExit(worker.worker_entrypoint())\n",
+            "checkouts_failed",
+        ),
+        # A crash reports the kind's failure from its exit status alone, so this
+        # child imports no Nyx module.
+        ("raise SystemExit(3)", "checkouts_failed"),
     ],
-    ids=["oversize", "oserror"],
+    ids=["oversize", "oserror", "crash"],
 )
 def test_checkouts_categories_follow_the_worker_exit_status(
-    workspace, monkeypatch, failure, category
+    workspace, monkeypatch, script, category
 ):
     monkeypatch.setenv("PYTHONPATH", str(REPOSITORY_ROOT))
-    script = (
-        "from nyx import checkouts, worker\n"
-        "def fail(*_args, **_kwargs):\n"
-        f"    {failure}\n"
-        "checkouts.collect_checkouts = fail\n"
-        "raise SystemExit(worker.worker_entrypoint())\n"
-    )
     manager = _worker_manager(
         workspace, command_factory=lambda: [sys.executable, "-c", script]
     )
