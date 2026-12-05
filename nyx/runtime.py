@@ -25,7 +25,7 @@ from .app_runtime import (
     ApplicationRuntime,
 )
 from .models import Catalog
-from .server import CatalogError, TrackerServer, create_server  # noqa: F401
+from .server import CatalogError, TrackerServer  # noqa: F401
 from .worker import (
     CatalogWorkerManager,
     WorkerError,

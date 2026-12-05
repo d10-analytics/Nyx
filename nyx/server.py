@@ -23,7 +23,6 @@ from pathlib import Path
 from socketserver import TCPServer
 from typing import Any, Protocol
 
-from .catalog import scan_catalog
 from .models import Catalog, ProtocolError, parse_catalog
 from .state import CompletedStageError, ConfigurationError, StageOrderError, StateError
 
@@ -120,13 +119,6 @@ def _catalog_from_provider(provider: Provider) -> Catalog:
         raise CatalogError("producer_protocol_error") from None
     except Exception:  # noqa: BLE001 - provider failures must stay category-safe
         raise CatalogError("producer_failed") from None
-
-
-def _default_provider() -> Catalog:
-    try:
-        return parse_catalog(scan_catalog(Path.cwd()))
-    except (OSError, ValueError, ProtocolError, RecursionError):
-        raise CatalogError("producer_unavailable") from None
 
 
 def _handler_for(
@@ -673,14 +665,14 @@ class TrackerServer(ThreadingHTTPServer):
 
     def __init__(
         self,
-        provider: Provider | None = None,
+        provider: Provider,
         port: int = 0,
     ) -> None:
         self._initialize(provider, port, None)
 
     def _initialize(
         self,
-        provider: Provider | None,
+        provider: Provider,
         port: int,
         settings_provider: Any | None,
     ) -> None:
@@ -693,14 +685,13 @@ class TrackerServer(ThreadingHTTPServer):
         # process_request so serve_forever (and thus owned shutdown) never
         # stalls waiting for a slot.
         self._connection_slots = threading.BoundedSemaphore(_MAX_ACTIVE_CONNECTIONS)
-        selected_provider = provider if provider is not None else _default_provider
         super().__init__(
             ("127.0.0.1", port),
-            _handler_for(selected_provider, settings_provider),
+            _handler_for(provider, settings_provider),
         )
 
 def create_server(
-    provider: Provider | None = None,
+    provider: Provider,
     port: int = 0,
 ) -> TrackerServer:
     """Create a standalone read-only catalog server."""
@@ -732,13 +723,3 @@ def _create_application_server(
         port=port,
         settings_provider=settings_provider,
     )
-
-
-def run_server(provider: Provider | None = None, port: int = 0) -> None:
-    """Run the local service until interrupted."""
-    server = create_server(provider=provider, port=port)
-    print(f"http://127.0.0.1:{server.server_port}", flush=True)
-    try:
-        server.serve_forever()
-    finally:
-        server.server_close()
