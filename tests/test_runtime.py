@@ -3180,6 +3180,7 @@ def test_shutdown_does_not_remove_replaced_instance_record():
         "connections-close",
         "connections-close-raises",
         "http-close",
+        "http-close-raises",
         "daemon-pre-call",
         "workers-close",
     ],
@@ -3207,6 +3208,9 @@ def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
         def server_close(self):
             nonlocal server_close_calls
             server_close_calls += 1
+            if expiring_phase == "http-close-raises":
+                events.append("http-close")
+                raise OSError("listener close failed")
             phase("http-close")
 
     class Control:
