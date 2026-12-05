@@ -5737,11 +5737,12 @@ def test_worker_retains_no_bytes_beyond_stream_caps_and_completes_readers():
 
 def test_worker_maps_eof_before_nonzero_exit_and_reaps_child():
     cases = (
-        (3, "producer_output_too_large"),
+        (3, "producer_failed"),
         (4, "producer_unavailable"),
         (5, "producer_failed"),
         (6, "producer_failed"),
         (7, "producer_failed"),
+        (8, "producer_output_too_large"),
     )
     for exit_code, expected in cases:
         manager = runtime.CatalogWorkerManager(
