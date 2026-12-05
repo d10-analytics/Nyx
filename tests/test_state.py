@@ -312,6 +312,12 @@ def test_stage_order_revision_changes_only_for_validated_configuration_bytes():
                         paths=paths,
                         **{map_keyword: {str(workspace.resolve()): ["Testing"]}},
                     )
+                with pytest.raises(TypeError):
+                    state.validate_configuration_candidate(
+                        workspace,
+                        paths=paths,
+                        **{map_keyword: {str(workspace.resolve()): ["Testing"]}},
+                    )
             assert paths.config_file.read_bytes() == before
 
 
