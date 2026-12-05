@@ -3172,11 +3172,22 @@ def test_shutdown_does_not_remove_replaced_instance_record():
 
 
 @pytest.mark.parametrize(
-    "expiring_phase", ["http-shutdown", "connections-close", "http-close", "workers-close"]
+    "expiring_phase",
+    [
+        "settings-wait",
+        "pre-loop",
+        "http-shutdown",
+        "connections-close",
+        "connections-close-raises",
+        "http-close",
+        "daemon-pre-call",
+        "workers-close",
+    ],
 )
 def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
     events: list[str] = []
     clock = [1.0]
+    server_close_calls = 0
 
     def phase(name: str) -> None:
         events.append(name)
@@ -3188,14 +3199,28 @@ def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
             phase("http-shutdown")
 
         def close_active_connections(self):
+            if expiring_phase == "connections-close-raises":
+                events.append("connections-close")
+                raise OSError("accepted socket close failed")
             phase("connections-close")
 
         def server_close(self):
+            nonlocal server_close_calls
+            server_close_calls += 1
             phase("http-close")
 
     class Control:
         def close(self):
             events.append("control-close")
+
+    def close_admission() -> None:
+        if expiring_phase == "pre-loop":
+            clock[0] = 2.0
+
+    def expire_settings_wait(timeout=None) -> bool:
+        if expiring_phase == "settings-wait":
+            clock[0] = 2.0
+        return True
 
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
@@ -3208,15 +3233,29 @@ def test_shutdown_deadline_stops_before_next_cleanup_mutation(expiring_phase):
             daemon.server = Server()
             daemon.control = Control()
             daemon.published_record = runtime._record_snapshot(record)
-            with patch.object(daemon.workers, "close_admission"), patch.object(
+            application = daemon.application
+            if expiring_phase == "settings-wait":
+                application._settings_active = 1
+            requested_deadline = 0.5 if expiring_phase == "daemon-pre-call" else 2.0
+            with patch.object(
+                daemon.workers, "close_admission", side_effect=close_admission
+            ), patch.object(
                 daemon.workers,
                 "close",
                 side_effect=lambda deadline: phase("workers-close") or True,
+            ), patch.object(
+                application._settings_condition,
+                "wait",
+                side_effect=expire_settings_wait,
             ), patch.object(runtime.time, "monotonic", side_effect=lambda: clock[0]):
-                assert daemon.shutdown(deadline=2.0) == "timeout"
+                assert daemon.shutdown(deadline=requested_deadline) == "timeout"
             assert record.read_bytes() == b"owned-record"
             assert "control-close" not in events
-            assert events[-1] == expiring_phase
+            if expiring_phase == "workers-close":
+                assert events[-1] == expiring_phase
+            else:
+                assert events == ["http-shutdown", "connections-close", "http-close"]
+                assert server_close_calls == 1
         finally:
             os.close(lease_fd)
 

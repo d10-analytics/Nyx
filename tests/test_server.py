@@ -2703,11 +2703,14 @@ def test_owned_shutdown_releases_the_listener_when_request_work_does_not_drain()
             connection = open_connection(port)
             connection.sendall(raw_request(port, "GET /api/catalog HTTP/1.1"))
             assert wait_for(lambda: running.server._request_work == 1, 5)
-            # The undrained request keeps the shutdown result retryable. The
-            # budget must outlast the listener's serve_forever poll interval,
-            # which stopping the accept loop can wait out in full; a smaller
-            # budget expires before the listener close and the port stays bound.
-            assert running.application.shutdown(time.monotonic() + 2) is False
+            # The undrained request keeps the shutdown result retryable. A
+            # budget that has already expired at an earlier point would still
+            # release the port, but this test proves the handler join itself
+            # runs out the budget, so the budget must outlast the stop: the
+            # listener's serve_forever loop can wait out one full poll interval
+            # before it returns, and the join then waits for the stuck request
+            # until the remaining budget is gone.
+            assert running.application.shutdown(time.monotonic() + 0.5) is False
             # The caller's precondition still holds: the released port is
             # usable while the stuck request is reported through the result.
             assert running.server.socket.fileno() == -1
@@ -2722,6 +2725,20 @@ def test_owned_shutdown_releases_the_listener_when_request_work_does_not_drain()
             if running.application.server is not None:
                 assert running.application.shutdown(time.monotonic() + 5)
                 running.application.server = None
+
+
+def test_owned_shutdown_releases_the_listener_when_the_deadline_has_passed():
+    """An expired stop releases the port, and a later budget finishes cleanup."""
+    running = RunningServer(StubClient(catalog=valid_catalog()), SettingsStub())
+    try:
+        assert running.application.shutdown(time.monotonic()) is False
+        assert running.server.socket.fileno() == -1
+        assert running.application.shutdown(time.monotonic() + 5) is True
+        running.application.server = None
+    finally:
+        if running.application.server is not None:
+            assert running.application.shutdown(time.monotonic() + 5)
+            running.application.server = None
 
 
 @pytest.mark.parametrize(
