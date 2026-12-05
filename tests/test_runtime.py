@@ -647,6 +647,20 @@ def test_control_client_reports_a_close_after_a_published_deadline_as_a_timeout(
     connection.close.assert_called_once()
 
 
+def test_control_line_reader_returns_the_line_without_its_newline_or_later_bytes():
+    connection = Mock()
+    connection.recv.side_effect = [b'{"stat', b'us":1}\ntrailing bytes, not JSON']
+    assert runtime._read_control_line(connection, time.monotonic() + 5, 32) == b'{"status":1}'
+    assert connection.recv.call_count == 2
+
+
+def test_control_line_reader_raises_a_timeout_when_its_deadline_has_passed():
+    connection = Mock()
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        runtime._read_control_line(connection, time.monotonic() - 1, 32)
+    connection.recv.assert_not_called()
+
+
 def test_readiness_publication_does_not_require_fchmod(monkeypatch):
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
