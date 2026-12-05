@@ -1444,9 +1444,6 @@ class _Daemon:
                 self.stop_requested.set()
                 while True:
                     active_deadline = self._current_shutdown_deadline()
-                    if time.monotonic() >= active_deadline:
-                        self.shutdown_result = "timeout"
-                        return self.shutdown_result
                     if self.application.shutdown(active_deadline):
                         break
                     if self._current_shutdown_deadline() <= active_deadline:
