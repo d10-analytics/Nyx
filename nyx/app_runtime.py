@@ -444,7 +444,7 @@ class ApplicationRuntime:
                     raise
                 except state.ConfigurationCommitVerificationError:
                     return self._reconcile_settings_write(
-                        current, requested, holds, shape, announce
+                        current, paths, requested, holds, shape, announce
                     )
                 except state.ConfigurationError:
                     # A pre-replacement error leaves the old record in place.
@@ -464,14 +464,12 @@ class ApplicationRuntime:
     def _reconcile_settings_write(
         self,
         previous: state.Configuration,
+        paths: state.StatePaths,
         requested: Any,
         holds: Callable[[state.Configuration, Any], bool],
         shape: Callable[[state.Configuration | None, str], dict[str, object]],
         announce: Callable[[], None] | None,
     ) -> dict[str, object]:
-        paths = self._settings_paths
-        if paths is None:
-            return shape(None, "reload-needed")
         try:
             reloaded = state.revalidate_configuration(paths)
         except state.StateError:
