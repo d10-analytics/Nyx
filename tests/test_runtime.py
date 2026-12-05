@@ -584,6 +584,69 @@ def test_tcp_control_does_not_require_unix_socket_or_uid(monkeypatch):
     connection.close.assert_called_once()
 
 
+def test_control_client_reads_a_reply_split_across_two_segments():
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    response = {"instance_id": "instance", "status": "ready", "url": runtime.URL}
+    line = json.dumps(response).encode()
+    middle = len(line) // 2
+    connection = Mock()
+    # The first segment stops inside the JSON document, and the bytes after the
+    # newline are not part of the reply line.
+    connection.recv.side_effect = [
+        line[:middle],
+        line[middle:] + b"\ntrailing bytes, not JSON",
+    ]
+    with patch.object(socket, "socket", return_value=connection):
+        assert runtime._send_control(instance, "status") == response
+    assert connection.recv.call_count == 2
+    connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b"x" * runtime.CONTROL_REQUEST_LIMIT, b""],
+    ids=["newline-less-over-bound", "closed-before-reply"],
+)
+def test_control_client_reports_a_missing_reply_as_unavailable_without_a_deadline(reply):
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    connection = Mock()
+    connection.recv.return_value = reply
+    with patch.object(socket, "socket", return_value=connection), pytest.raises(
+        runtime._ControlUnavailableError, match="did not respond"
+    ):
+        runtime._send_control(instance, "status")
+    connection.close.assert_called_once()
+
+
+def test_control_client_reports_a_close_after_a_published_deadline_as_a_timeout():
+    instance = runtime.Instance("instance", runtime.URL, "secret", "127.0.0.1:43210")
+    published_at = 1_000.0
+    clock = [published_at - 10.0]
+    connection = Mock()
+
+    def close_at(_limit: int) -> bytes:
+        # The peer drops the request when the published deadline passes.  The
+        # mocked clock advances instead of a real wait.
+        clock[0] = published_at + 5.0
+        return b""
+
+    connection.recv.side_effect = close_at
+    with patch.object(
+        runtime.time, "monotonic", side_effect=lambda: clock[0]
+    ), patch.object(socket, "socket", return_value=connection), pytest.raises(
+        runtime._ControlTimeoutError, match="deadline expired"
+    ):
+        runtime._send_control(
+            instance,
+            "stop",
+            timeout=30.0,
+            deadline=published_at,
+            deadline_ns=int(published_at * 1_000_000_000),
+        )
+    connection.recv.assert_called_once()
+    connection.close.assert_called_once()
+
+
 def test_readiness_publication_does_not_require_fchmod(monkeypatch):
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
