@@ -3283,7 +3283,7 @@ def test_terminal_shutdown_cannot_timeout_after_removing_owned_record():
             daemon.published_record = runtime._record_snapshot(record)
             with patch.object(daemon.workers, "close_admission"), patch.object(
                 daemon.workers, "close", return_value=True
-            ), patch.object(runtime.time, "monotonic", side_effect=[1, 1, 1, 1, 2]):
+            ), patch.object(runtime.time, "monotonic", side_effect=[1, 1, 1, 2]):
                 assert daemon.shutdown(deadline=2.0) == "stopped"
             assert not record.exists()
             assert events == ["control-close"]
