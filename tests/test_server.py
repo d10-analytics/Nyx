@@ -190,6 +190,7 @@ class RunningServer:
             self.application = ApplicationRuntime(
                 port=0,
                 deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
             )
             if hasattr(settings, "get_settings"):
                 self.application.get_settings = settings.get_settings
@@ -945,7 +946,11 @@ def _checkouts_double_envelope():
 
 
 def test_application_checkouts_route_serves_an_installed_provider_double():
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     envelope = _checkouts_double_envelope()
     application.get_checkouts = lambda: envelope
     with RunningServer(StubClient(catalog=valid_catalog()), application) as port:
@@ -956,7 +961,11 @@ def test_application_checkouts_route_serves_an_installed_provider_double():
 
 
 def test_application_checkouts_route_maps_an_unexpected_provider_failure():
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
 
     def fail():
         raise RuntimeError("private capture details")
@@ -989,7 +998,11 @@ def test_real_application_settings_http_rejects_stale_and_invalid_writes_and_pre
             initial = state.setup(specification_root)
             paths = state.state_paths()
 
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         try:
@@ -1087,7 +1100,11 @@ def test_real_application_settings_http_rejects_stale_and_invalid_writes_and_pre
         finally:
             assert application.shutdown(time.monotonic() + 2)
 
-        restarted = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        restarted = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         restarted.capture_configuration(state.load_configuration(paths), paths)
         restarted.admit_catalog()
         try:
@@ -1114,7 +1131,11 @@ def test_real_application_settings_http_revalidates_after_commit_verification_fa
             initial = state.setup(specification_root)
             paths = state.state_paths()
 
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         original_verify = state._verify_record
@@ -1174,7 +1195,11 @@ def _settings_http_replaced_record(root: Path, replacement):
         paths = state.state_paths()
     replacement_bytes = replacement(initial)
 
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     application.capture_configuration(initial, paths)
     application.admit_catalog()
     original_verify = state._verify_record
@@ -1302,7 +1327,11 @@ def _checkout_settings_world(
             (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
         )
         configuration = state.load_configuration(paths)
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=CatalogWorkerManager(),
+    )
     application.capture_configuration(configuration, paths)
     if admitted:
         application.admit_catalog()
@@ -3055,7 +3084,11 @@ def test_running_board_serves_and_saves_after_a_stored_workspace_is_moved():
         home_patch, uid_patch = scenario["home_patches"]
         with home_patch, uid_patch:
             configuration = state.load_configuration(paths)
-            application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+            application = ApplicationRuntime(
+                port=0,
+                deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
+            )
             application.capture_configuration(configuration, paths)
             application.admit_catalog()
             try:
@@ -3095,7 +3128,11 @@ def test_deep_stored_record_and_deep_request_body_get_complete_responses():
         with patch.object(state, "resolve_account_home", return_value=home):
             initial = state.setup(specification_root)
             paths = state.state_paths()
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         deep = deep_array(DEEP_LEVELS)
@@ -3138,7 +3175,11 @@ def test_board_holding_a_configuration_from_before_the_move_still_serves_and_sav
         paths = scenario["paths"]
         home_patch, uid_patch = scenario["home_patches"]
         with home_patch, uid_patch:
-            application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+            application = ApplicationRuntime(
+                port=0,
+                deadline=time.monotonic() + 5,
+                workers=CatalogWorkerManager(),
+            )
             # The board captured B's configuration before A was moved and relinked.
             application.capture_configuration(scenario["config_b"], paths)
             application.admit_catalog()
@@ -3196,7 +3237,11 @@ def test_real_settings_http_save_preserves_checkout_settings():
             ).encode("utf-8")
         )
         initial = state.load_configuration(paths)
-        application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+        application = ApplicationRuntime(
+            port=0,
+            deadline=time.monotonic() + 5,
+            workers=CatalogWorkerManager(),
+        )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
         with RunningServer(StubClient(catalog=valid_catalog()), application) as port:

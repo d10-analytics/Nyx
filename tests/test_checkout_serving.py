@@ -1810,7 +1810,11 @@ def test_the_checkouts_route_answers_a_cancelled_provider_with_502():
     def cancelled():
         raise CatalogError("checkouts_cancelled")
 
-    application = ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+    application = ApplicationRuntime(
+        port=0,
+        deadline=time.monotonic() + 5,
+        workers=worker.CatalogWorkerManager(),
+    )
     application.get_checkouts = cancelled
 
     with RunningServer(StubClient(catalog=valid_catalog()), application) as port:
