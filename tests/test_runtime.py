@@ -5346,93 +5346,55 @@ def test_observe_runtime_rechecks_absent_runtime_before_reporting_stopped():
         assert paths.runtime_directory.joinpath("operation.lock").exists()
 
 
-def test_observe_runtime_requires_same_uid_before_sending_capability():
+def test_observe_runtime_rejects_a_status_reply_from_another_instance():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
-        if os.name == "nt":
-            lease_fd, lease = _held_lease(paths)
-            instance, listener = _tcp_control_record(paths)
-            received: list[bytes] = []
-
-            def serve_tcp() -> None:
-                connection, _ = listener.accept()
-                with connection:
-                    received.append(connection.recv(4096))
-                    connection.sendall(
-                        (
-                            json.dumps(
-                                {
-                                    "status": "ready",
-                                    "instance_id": instance.instance_id,
-                                    "url": runtime.URL,
-                                }
-                            )
-                            + "\n"
-                        ).encode()
-                    )
-
-            server = threading.Thread(target=serve_tcp)
-            server.start()
-            try:
-                with patch.object(
-                    runtime, "_peer_uid", side_effect=AssertionError("TCP has no UID probe")
-                ):
-                    observed = _observe(paths)
-            finally:
-                listener.close()
-                server.join(timeout=3)
-                lease.close()
-                os.close(lease_fd)
-            assert observed.status == "running"
-            assert instance.capability.encode("utf-8") in b"".join(received)
-            return
-
-        control_path = paths.account_home.parent / "peer-control.sock"
-        instance = _write_runtime_record(paths, control="local-peer-control")
         lease_fd, lease = _held_lease(paths)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            listener.bind(str(control_path))
+            instance, listener = _tcp_control_record(paths)
         except PermissionError:
-            listener.close()
             lease.close()
             os.close(lease_fd)
             pytest.skip("sandbox does not permit local control sockets")
-        listener.listen(1)
-        listener.settimeout(3)
-        received: list[bytes] = []
+
+        listener.settimeout(1)
+        requests: list[dict[str, object]] = []
+        foreign_instance = instance.instance_id + "-elsewhere"
 
         def serve() -> None:
-            try:
-                connection, _ = listener.accept()
-            except TimeoutError:
-                return
+            connection, _ = listener.accept()
             with connection:
-                connection.settimeout(2)
-                try:
-                    received.append(connection.recv(1024))
-                except TimeoutError:
-                    received.append(b"")
+                connection.settimeout(1)
+                requests.append(json.loads(connection.recv(4096).splitlines()[0]))
+                connection.sendall(
+                    (
+                        json.dumps(
+                            {
+                                "status": "ready",
+                                "instance_id": foreign_instance,
+                                "url": runtime.URL,
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
 
         server = threading.Thread(target=serve)
         server.start()
         try:
-            with patch.object(
-                runtime, "_parse_control_endpoint", return_value=(socket.AF_UNIX, str(control_path))
-            ), patch.object(
-                runtime, "_peer_uid", return_value=state._current_uid() + 1
-            ), patch.object(runtime.os, "getuid", return_value=state._current_uid(), create=True):
-                observed = _observe(paths)
+            observed = _observe(paths)
         finally:
             server.join(timeout=3)
             listener.close()
             lease.close()
             os.close(lease_fd)
-        assert observed.status == "unknown"
         assert not server.is_alive()
+        assert observed.status == "unknown", (observed.diagnostic, requests)
         assert observed.diagnostic == runtime.RUNTIME_CONTROL_IDENTITY_MISMATCH
-        assert received == [b""]
-        assert instance.capability.encode("utf-8") not in b"".join(received)
+        assert observed.url is None
+        assert requests == [
+            {"version": 1, "capability": instance.capability, "command": "status"}
+        ]
 
 
 def test_observe_runtime_accepts_authenticated_ready_control_and_rechecks_state():
