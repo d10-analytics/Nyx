@@ -502,11 +502,6 @@ def _lease_lock(
     return _FileLock(paths.runtime_directory / "lease.lock", timeout=timeout, deadline=deadline)
 
 
-def _control_name() -> str:
-    uid = getattr(os, "getuid", lambda: 0)()
-    return f"\x00nyx-control-{uid}"
-
-
 def _control_endpoint(port: int) -> str:
     return f"127.0.0.1:{port}"
 
@@ -691,14 +686,6 @@ def _remove_stale_instance(
         raise RuntimeErrorBase("Nyx stale instance record cannot be removed") from error
 
 
-def _peer_uid(connection: socket.socket) -> int | None:
-    try:
-        raw = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        return int.from_bytes(raw[4:8], "little")
-    except (AttributeError, OSError):
-        return None
-
-
 def _read_control_line(
     connection: socket.socket, expires_at: float, limit: int
 ) -> bytes | None:
@@ -737,7 +724,12 @@ def _send_control(
     deadline: float | None = None,
     deadline_ns: int | None = None,
 ) -> dict[str, Any]:
-    """Send one authenticated command, checking the peer before its capability."""
+    """Send one authenticated command and verify the identity of its reply.
+
+    Two gates run.  The request carries the capability token that the daemon
+    compares before it answers, and the reply must repeat this instance's
+    ``instance_id`` before any field of it is used.
+    """
 
     def remaining() -> float:
         value = timeout if deadline is None else min(timeout, deadline - time.monotonic())
@@ -757,8 +749,6 @@ def _send_control(
         connection = socket.socket(family, socket.SOCK_STREAM)
         connection.settimeout(remaining())
         connection.connect(address)
-        if family == getattr(socket, "AF_UNIX", None) and _peer_uid(connection) != os.getuid():
-            raise _ControlIdentityError("control peer identity did not match")
         connection.settimeout(remaining())
         payload = {"version": 1, "capability": instance.capability, "command": command}
         if deadline_ns is not None:
