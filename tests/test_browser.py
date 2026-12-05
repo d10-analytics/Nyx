@@ -39,6 +39,7 @@ from nyx.server import (
     create_server,
 )
 from nyx.state import DEFAULT_CHECKOUT_GITHUB_LOOKUP
+from nyx.worker import CatalogWorkerManager
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -779,7 +780,7 @@ def page_launcher(browser, launch_timeout_ms=15000):
                     port=kwargs["port"],
                     settings_provider=kwargs["settings_provider"],
                 ),
-                workers=workers,
+                workers=workers if workers is not None else CatalogWorkerManager(),
             )
             application.get_settings = settings.get_settings
             application.get_workspace = settings.get_workspace
