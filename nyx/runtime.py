@@ -692,8 +692,8 @@ def _read_control_line(
     """Read one newline-terminated control line within the byte and time bounds.
 
     Returns the line without its newline, or ``None`` when the peer closes
-    early or the line reaches ``limit`` bytes (newline included).  Bytes after
-    the newline stay unread.  Each ``recv`` gets only the time that remains, so
+    early or the line exceeds ``limit`` bytes (newline included).  Bytes after
+    the newline are discarded.  Each ``recv`` gets only the time that remains, so
     a trickling sender cannot extend the exchange, and a deadline that passes
     before a newline raises ``TimeoutError`` so the caller can report a timeout
     rather than a missing reply.
@@ -1285,7 +1285,7 @@ class _Daemon:
         """Read one control request line within the control byte and time bounds.
 
         Returns the line without its newline, or ``None`` when the peer closes
-        early or the line reaches ``CONTROL_REQUEST_LIMIT`` bytes (newline
+        early or the line exceeds ``CONTROL_REQUEST_LIMIT`` bytes (newline
         included).  A connection whose deadline passes before a newline raises
         ``TimeoutError``; the connection handler drops it.
         """
