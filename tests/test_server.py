@@ -103,22 +103,6 @@ def valid_catalog():
     return parse_catalog(raw_catalog())
 
 
-def test_default_provider_uses_real_scanner_and_emits_every_stage(tmp_path, monkeypatch):
-    stages = ("Archive", "Awaiting_Retrospective", "Done", "In_Progress",
-              "Needs_Fixes", "Queue", "Under_Development")
-    for stage in stages:
-        package = tmp_path / "Fictional" / stage / "item"
-        package.mkdir(parents=True)
-        (package / "spec.md").write_text(f"# {stage}\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    result = server._default_provider().as_dict()
-    assert result["terminal_stages"] == []
-    assert [entry["package_path"] for entry in result["entries"]] == [
-        f"Fictional/{stage}/item" for stage in stages
-    ]
-    assert all("board_visible" not in entry for entry in result["entries"])
-
-
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -326,7 +310,7 @@ def test_occupied_numeric_bind_closes_failed_socket_without_reverse_dns():
         ), patch.object(
             socket, "gethostbyaddr", side_effect=AssertionError("reverse DNS forbidden")
         ), pytest.raises(OSError):
-            create_server(port=port)
+            create_server(StubClient(catalog=valid_catalog()), port=port)
         assert len(created) == 1
         assert created[0].fileno() == -1
         assert occupant.getsockname() == ("127.0.0.1", port)
@@ -350,7 +334,7 @@ def test_create_server_does_not_co_bind_a_port_held_by_a_default_listener():
         listener.listen(1)
         port = listener.getsockname()[1]
         try:
-            created = create_server(port=port)
+            created = create_server(StubClient(catalog=valid_catalog()), port=port)
         except OSError:
             return
         try:
@@ -363,6 +347,13 @@ def test_create_server_does_not_co_bind_a_port_held_by_a_default_listener():
             raise PortCoBindDefect(f"create_server co-bound 127.0.0.1:{port}")
         finally:
             created.server_close()
+
+
+def test_standalone_server_constructors_require_a_provider():
+    with pytest.raises(TypeError, match="provider"):
+        create_server()
+    with pytest.raises(TypeError, match="provider"):
+        server.TrackerServer()
 
 
 class _SendObserver:
