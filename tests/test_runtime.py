@@ -72,10 +72,6 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
         package.mkdir(parents=True)
         package.joinpath("spec.md").write_text("# Entry\n", encoding="utf-8")
         payload = catalog.scan_catalog(root)
-        application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
-        )
-        application.catalog_admitted = True
 
         class Workers:
             def __init__(self, value: bytes):
@@ -84,7 +80,12 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
             def fetch_catalog(self) -> bytes:
                 return self.value
 
-        application.workers = Workers(payload.encode("utf-8"))
+        application = runtime.ApplicationRuntime(
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=Workers(payload.encode("utf-8")),
+        )
+        application.catalog_admitted = True
         admitted = application._provider()
         assert admitted.schema_version == SCHEMA_VERSION
         assert admitted.configuration_revision is None
@@ -95,6 +96,17 @@ def test_application_runtime_provider_admits_schema_six_and_rejects_schema_four(
         application.workers = Workers(json.dumps(legacy).encode("utf-8"))
         with pytest.raises(runtime.CatalogError, match="producer_protocol_error"):
             application._provider()
+
+
+def test_application_runtime_requires_a_caller_supplied_worker_manager():
+    with pytest.raises(TypeError, match="workers"):
+        runtime.ApplicationRuntime(port=0, deadline=time.monotonic() + 5)
+
+    manager = runtime.CatalogWorkerManager()
+    application = runtime.ApplicationRuntime(
+        port=0, deadline=time.monotonic() + 5, workers=manager
+    )
+    assert application.workers is manager
 
 
 def _transferred_claim_fd(path: Path) -> int:
@@ -1378,7 +1390,9 @@ def test_application_settings_save_conflict_and_restart_persistence():
         expected = _owner_schema_two(paths, specification_root)
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1399,7 +1413,9 @@ def test_application_settings_save_conflict_and_restart_persistence():
         assert application.shutdown(time.monotonic() + 2)
 
         restarted = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         restarted.capture_configuration(state.load_configuration(paths), paths)
         restarted.admit_catalog()
@@ -1416,7 +1432,9 @@ def test_application_settings_save_reports_pre_replace_failure_and_preserves_ord
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1433,7 +1451,9 @@ def test_application_settings_save_revalidates_after_post_replace_failure():
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()
@@ -1490,7 +1510,9 @@ def _settings_replaced_record_hook(paths, requested_order, replacement):
 def _settings_application(paths):
     initial = state.load_configuration(paths)
     application = runtime.ApplicationRuntime(
-        port=runtime.PORT, deadline=time.monotonic() + 5
+        port=runtime.PORT,
+        deadline=time.monotonic() + 5,
+        workers=runtime.CatalogWorkerManager(),
     )
     application.capture_configuration(initial, paths)
     application.admit_catalog()
@@ -1587,7 +1609,9 @@ def test_application_shutdown_drains_admitted_settings_write_and_rejects_later_a
         paths, _, _ = _fixture(Path(temporary))
         initial = state.load_configuration(paths)
         application = runtime.ApplicationRuntime(
-            port=runtime.PORT, deadline=time.monotonic() + 5
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
         )
         application.capture_configuration(initial, paths)
         application.admit_catalog()

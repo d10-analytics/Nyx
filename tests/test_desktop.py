@@ -5126,7 +5126,10 @@ def test_application_runtime_classifies_only_port_unavailable_errors(error_name)
         raise injected
 
     application = app_runtime.ApplicationRuntime(
-        port=runtime.PORT, deadline=time.monotonic() + 5, server_factory=fail
+        port=runtime.PORT,
+        deadline=time.monotonic() + 5,
+        server_factory=fail,
+        workers=worker.CatalogWorkerManager(),
     )
     if error_name == "ENOMEM":
         with pytest.raises(OSError) as caught:
@@ -5155,6 +5158,7 @@ def test_application_runtime_does_not_classify_errors_after_bind(error_name, fai
         deadline=time.monotonic() + 5,
         server_factory=lambda **_kwargs: server,
         thread_factory=lambda **_kwargs: thread,
+        workers=worker.CatalogWorkerManager(),
     )
     with pytest.raises(OSError) as caught:
         application.start(static_ready=fail)
@@ -5338,6 +5342,7 @@ def _inert_application_runtime() -> desktop.ApplicationRuntime:
         deadline=time.monotonic() + 60,
         server_factory=lambda **_kwargs: _IdleServer(),
         thread_factory=_IdleThread,
+        workers=worker.CatalogWorkerManager(),
     )
 
 
