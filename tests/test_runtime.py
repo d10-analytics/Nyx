@@ -615,6 +615,8 @@ def test_control_client_reports_a_missing_reply_as_unavailable_without_a_deadlin
         runtime._ControlUnavailableError, match="did not respond"
     ):
         runtime._send_control(instance, "status")
+    # One read of the whole control-line bound ends the exchange.
+    connection.recv.assert_called_once_with(runtime.CONTROL_REQUEST_LIMIT)
     connection.close.assert_called_once()
 
 
