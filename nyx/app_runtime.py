@@ -152,9 +152,17 @@ class ApplicationRuntime:
         deadline: Deadline,
         server_factory: ServerFactory = _create_application_server,
         thread_factory: ThreadFactory = threading.Thread,
-        workers: CatalogWorkerManager | None = None,
+        workers: CatalogWorkerManager,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Configure one application owner.
+
+        The caller supplies ``workers``, and that manager owns worker
+        containment, including any parent-liveness descriptor its host
+        arranged.  This runtime closes worker admission and the manager on
+        shutdown; it never builds a manager of its own.
+        """
+
         self.port = port
         self._deadline_source = deadline
         self._server_factory = server_factory
@@ -162,7 +170,7 @@ class ApplicationRuntime:
         self._clock = clock
         self.server: TrackerServer | Any | None = None
         self.http_thread: threading.Thread | Any | None = None
-        self.workers = workers or CatalogWorkerManager()
+        self.workers = workers
         self.catalog_admitted = False
         self._settings_paths: state.StatePaths | None = None
         self._configuration: state.Configuration | None = None
