@@ -15980,7 +15980,7 @@ def key_graph_point_on_box(point, node):
 def test_key_graph_drawing_columns_connectors_legend_and_hover(
     open_page, monkeypatch, tmp_path
 ):
-    """The T01 graph draws deterministically, keeps hovered dimming and survives reload."""
+    """The fixture graph draws deterministically, keeps hovered dimming and survives reload."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     write_graph(tmp_path, graph_document())
     page = open_page(
