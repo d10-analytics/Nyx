@@ -29,6 +29,7 @@ files = ["nyx/checkouts.py"]
   rule, the section and task parser, and the package validator.
 - `protocols`: the typed catalog and checkout document protocols.
 - `checkouts`: read-only git state of the configured checkout folders.
+- `key-graph`: reads and validates the local deploy-key graph file.
 - `account-state`: the per-account `~/.nyx` configuration and its admission.
 - `lifecycle-control`: the Linux service lifecycle, its ownership claims, and
   the `nyx` command line.

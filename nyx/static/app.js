@@ -39,6 +39,7 @@
   const CHANGE_MARK_MS = 4000;
   const CATALOG_ROUTE = "/api/catalog";
   const CHECKOUTS_ROUTE = "/api/checkouts";
+  const KEY_GRAPH_ROUTE = "/api/key-graph";
   // The card reads the checkout facts document at exactly this schema, and the
   // digest covers every top-level key except the digest and its observation
   // instant, so a document the collector wrote authenticates unchanged.
@@ -63,6 +64,7 @@
   const CHECKOUT_SETTINGS_ROUTE = "/api/checkout-settings";
   const VIEW_BOARD = "board";
   const VIEW_CHECKOUTS = "checkouts";
+  const VIEW_KEYS = "keys";
   const COMPACT_STORAGE_KEY = "spec-tracker-compact-view";
   // The terminal-row preference mirrors the compact-view preference: it is a
   // browser-local display choice applied to the catalog already fetched.  It
@@ -459,6 +461,7 @@
   const board = document.querySelector("#board");
   const toolbar = document.querySelector(".toolbar");
   const filter = document.querySelector("#filter");
+  const filterLabel = document.querySelector('label[for="filter"]');
   const compactControl = document.querySelector("#compact-view");
   const terminalControl = document.querySelector("#hide-terminal-rows");
   const deselectControl = document.querySelector("#deselect-on-empty-click");
@@ -466,6 +469,9 @@
   const quietCheckoutsLabel = quietCheckoutsControl.closest("label");
   const viewBoardButton = document.querySelector("#view-board");
   const viewCheckoutsButton = document.querySelector("#view-checkouts");
+  const viewKeysButton = document.querySelector("#view-keys");
+  const keyGraphView = document.querySelector("#key-graph");
+  const keyGraphBody = document.querySelector("#key-graph-body");
   const checkoutsView = document.querySelector("#checkouts");
   const checkoutsStatusLine = document.querySelector("#checkouts-status-line");
   const checkoutsBody = document.querySelector("#checkouts-body");
@@ -579,6 +585,11 @@
   // to the issues panel, and every settled outcome rewrites the cards' lines.
   let checkoutsOutcome = {state: "idle", envelope: null, failure: null};
   let checkoutsBusy = false;
+  // The last settled key-graph answer, the one in-flight guard, and the graph
+  // document the view currently draws (null when an error state is shown).
+  let keyGraphOutcome = null;
+  let keyGraphBusy = false;
+  let renderedKeyGraph = null;
   // The Code Status line of each rendered card, and the entry it was rendered
   // from, so the in-place update rewrites exactly the line and the search text.
   let cardCodeStatus = new Map();
@@ -1509,10 +1520,10 @@
 
   // What a redraw must hand back to the reader: the card the window position is
   // held to (the focused card, else the selected one), the focus it holds, and
-  // the window scroll.  Nothing is kept while the checkouts view is shown, whose
+  // the window scroll.  Nothing is kept while another view is shown, whose
   // own rows stay put and whose scroll and focus an install must not touch.
   function captureReaderPlace() {
-    if (shownView === VIEW_CHECKOUTS) return null;
+    if (shownView !== VIEW_BOARD) return null;
     const active = document.activeElement;
     const place = {
       scrollX: window.scrollX,
@@ -1698,6 +1709,9 @@
   }
 
   function applyFilter() {
+    // The Deploy keys view hides the shared search; its query is kept for the
+    // views that show it.
+    if (shownView === VIEW_KEYS) return;
     const query = filter.value.trim().toLowerCase();
     // The one query applies to the shown view: a checkouts group stays while
     // its served names, branches or work items match, and is hidden otherwise.
@@ -2460,7 +2474,9 @@
     shownView = VIEW_BOARD;
     try {
       const value = window.localStorage.getItem(VIEW_STORAGE_KEY);
-      if (value === VIEW_BOARD || value === VIEW_CHECKOUTS) shownView = value;
+      if (value === VIEW_BOARD || value === VIEW_CHECKOUTS || value === VIEW_KEYS) {
+        shownView = value;
+      }
     } catch (_) {
       // Board is the safe fallback when browser storage is unavailable.
     }
@@ -2470,18 +2486,24 @@
     viewBoardButton.textContent = "Board";
     viewBoardButton.setAttribute("aria-pressed", String(shownView === VIEW_BOARD));
     viewCheckoutsButton.setAttribute("aria-pressed", String(shownView === VIEW_CHECKOUTS));
+    viewKeysButton.setAttribute("aria-pressed", String(shownView === VIEW_KEYS));
   }
 
   // Exactly one view is shown.  Switching keeps focus on the pressed switch
-  // button and requests nothing: the catalog is installed whichever view is
-  // shown, so the board is current when it returns.
+  // button.  Entering Deploy keys reads its file; the catalog and checkouts
+  // reads keep their own schedule in every view.
   function applyView() {
     const checkoutsShown = shownView === VIEW_CHECKOUTS;
-    board.hidden = checkoutsShown;
+    const keysShown = shownView === VIEW_KEYS;
+    board.hidden = checkoutsShown || keysShown;
     checkoutsView.hidden = !checkoutsShown;
-    compactControl.closest("label").hidden = checkoutsShown;
-    terminalControl.closest("label").hidden = checkoutsShown;
+    keyGraphView.hidden = !keysShown;
+    compactControl.closest("label").hidden = checkoutsShown || keysShown;
+    terminalControl.closest("label").hidden = checkoutsShown || keysShown;
     quietCheckoutsLabel.hidden = !checkoutsShown;
+    // The search is hidden in Deploy keys and its query is never cleared.
+    filter.hidden = keysShown;
+    filterLabel.hidden = keysShown;
     filter.placeholder = checkoutsShown
       ? "Find a repository, checkout, branch, or work item…"
       : "Find a work item, project, or program…";
@@ -2491,11 +2513,17 @@
     // the sticky heads below it follow at once rather than a frame later, when
     // a caller such as Show on board has already measured them.
     syncToolbarHeight();
-    // The shown view applies the shared query; switching views re-runs it.  The
-    // checkouts view also draws the latest outcome, which its settles skipped
-    // while the board was shown.
-    if (checkoutsShown) renderCheckouts();
-    else applyFilter();
+    // The board and Repositories apply the shared query; switching views re-runs
+    // it.  The other views also draw their latest outcomes, which their settles
+    // skipped while they were hidden.
+    if (checkoutsShown) {
+      renderCheckouts();
+    } else if (keysShown) {
+      renderKeyGraph();
+      requestKeyGraph();
+    } else {
+      applyFilter();
+    }
   }
 
   function syncToolbarHeight() {
@@ -5119,6 +5147,778 @@
     if (shownView === VIEW_CHECKOUTS) restoreCheckoutsFocus(focus);
   }
 
+  // ---------------------------------------------------------------------
+  // The Deploy keys view: the served read outcome, its states and edge table
+  // ---------------------------------------------------------------------
+
+  // The table columns, in the order the file's edges read.
+  const KEY_GRAPH_COLUMNS = [
+    "Repository read", "Read by", "Key title", "Access", "Added",
+    "Last used (as of collection)", "Reader known from", "Secret in",
+  ];
+
+  // A timestamp rendered as the local date the rest of the page shows.
+  function keyGraphDateHtml(value) {
+    const date = utcDate(value);
+    if (date === null) return text(String(value));
+    return `<time datetime="${text(String(value))}">${text(localDateKey(date))}</time>`;
+  }
+
+  // Every age the view shows carries its timestamp, so an in-place refresh
+  // recomputes it against the page's current time without touching its cell.
+  function keyGraphAgeHtml(value) {
+    return `<span class="key-graph-age" data-key-graph-age ` +
+      `data-key-graph-age-at="${text(String(value))}">` +
+      `${text(ageWords(value, Date.now()))}</span>`;
+  }
+
+  function keyGraphMomentHtml(value) {
+    return `${keyGraphDateHtml(value)} (${keyGraphAgeHtml(value)} ago)`;
+  }
+
+  function keyGraphCollectedHtml(graphDoc) {
+    const collectedAt = graphDoc.graph.collected_at;
+    return `<p class="key-graph-collected">Collected ${keyGraphDateHtml(collectedAt)}, ` +
+      `${keyGraphAgeHtml(collectedAt)} ago</p>`;
+  }
+
+  // The reader basis wording: the served code stays stable, this is its text.
+  function keyGraphBasisWords(basis) {
+    if (basis === null) return "Unknown";
+    if (basis === "title+secret") return "title and secret";
+    if (basis === "secret") return "secret";
+    return String(basis);
+  }
+
+  // The title may be empty, so its cell keeps the empty string instead of
+  // turning it into the page's unknown placeholder.
+  function keyGraphCellText(value) {
+    if (value === null || value === undefined || value === "") return "";
+    return text(String(value));
+  }
+
+  function keyGraphRowHtml(edge) {
+    const source = text(edge.source);
+    const target = text(edge.target);
+    const pairAttrs = ` data-key-graph-source="${source}" data-key-graph-target="${target}"`;
+    if (edge.kind === "secret_only") {
+      return `<tr class="key-graph-row" data-key-graph-kind="secret_only"${pairAttrs}>` +
+        `<td>${source}</td><td>${target}</td>` +
+        `<td><span class="key-graph-secret-only">Secret with no matching key</span> ` +
+        `<span class="key-graph-key">${text(edge.key)}</span></td>` +
+        `<td>${dashHtml()}</td><td>${dashHtml()}</td><td>${dashHtml()}</td>` +
+        `<td>${dashHtml()}</td><td>${dashHtml()}</td></tr>`;
+    }
+    const readOnly = edge.read_only;
+    return `<tr class="key-graph-row" data-key-graph-kind="key"${pairAttrs}>` +
+      `<td>${source}</td><td>${target}</td>` +
+      `<td>${keyGraphCellText(edge.title)}</td>` +
+      `<td><span class="key-graph-access" data-access="${readOnly ? "read" : "write"}">` +
+      `${readOnly ? "Read only" : "Read and write"}</span></td>` +
+      `<td>${keyGraphMomentHtml(edge.created_at)}</td>` +
+      `<td>${edge.last_used === null ? "Never" : keyGraphMomentHtml(edge.last_used)}</td>` +
+      `<td>${text(keyGraphBasisWords(edge.reader_basis))}</td>` +
+      `<td>${edge.secret_stores.length === 0 ? dashHtml() : text(edge.secret_stores.join(", "))}</td>` +
+      `</tr>`;
+  }
+
+  function keyGraphTableHtml(graphDoc) {
+    const head = KEY_GRAPH_COLUMNS.map((column) =>
+      `<th scope="col" role="columnheader">${text(column)}</th>`).join("");
+    const rows = graphDoc.edges.map((edge) => keyGraphRowHtml(edge)).join("");
+    return `<table class="key-graph-table" role="table">` +
+      `<thead role="rowgroup"><tr role="row">${head}</tr></thead>` +
+      `<tbody role="rowgroup">${rows}</tbody></table>`;
+  }
+
+  function keyGraphReadyHtml(graphDoc) {
+    if (graphDoc.edges.length === 0) {
+      const collectedAt = graphDoc.graph.collected_at;
+      return keyGraphCollectedHtml(graphDoc) +
+        `<section class="key-graph-panel key-graph-state">` +
+        `<h2>No deploy keys or secrets</h2>` +
+        `<p>There are no deploy keys or secrets in this file as of the collection of ` +
+        `${keyGraphDateHtml(collectedAt)}.</p></section>`;
+    }
+    return keyGraphCollectedHtml(graphDoc) +
+      `<section class="key-graph-panel key-graph-drawing-panel">` +
+      `<div class="key-graph-drawing" data-key-graph-drawing></div></section>` +
+      `<section class="key-graph-panel key-graph-table-panel">` +
+      `${keyGraphTableHtml(graphDoc)}</section>`;
+  }
+
+  // The deterministic drawing geometry.  Every box has one width and grows in
+  // height to show its whole id, wrapped onto lines.  A connector between
+  // neighbouring columns stays in the gap between them; every other connector
+  // leaves its box sideways onto a vertical track of its own in a column gap
+  // and a horizontal lane of its own above (return arcs) or below
+  // (column-skipping connectors) every box.  No connector therefore crosses a
+  // box it does not join, and no two connectors share a stretch of line.
+  const KEY_GRAPH_NODE_WIDTH = 220;
+  const KEY_GRAPH_NODE_MIN_HEIGHT = 46;
+  const KEY_GRAPH_LABEL_PAD = 12;
+  const KEY_GRAPH_LINE_HEIGHT = 16;
+  const KEY_GRAPH_LINE_UNITS = 24;
+  const KEY_GRAPH_PORT_GAP = 16;
+  const KEY_GRAPH_COLUMN_GAP = 140;
+  const KEY_GRAPH_ROW_GAP = 64;
+  const KEY_GRAPH_PADDING = 24;
+  const KEY_GRAPH_TRACK_GAP = 12;
+  const KEY_GRAPH_TRACK_MARGIN = 18;
+  const KEY_GRAPH_LANE_GAP = 12;
+  const KEY_GRAPH_LANE_MARGIN = 18;
+  const KEY_GRAPH_LOOP_HEIGHT = 34;
+  const KEY_GRAPH_CORNER = 6;
+  const KEY_GRAPH_BREAK_AFTER = new Set(["/", "-", "_", ":", ".", "@", " "]);
+  const KEY_GRAPH_ARROW_COLOURS = ["rail", "warning", "muted"];
+
+  function keyGraphSvgElement(name, attributes) {
+    const element = document.createElementNS(SVG_NS, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+    return element;
+  }
+
+  function keyGraphPairKey(source, target) {
+    return JSON.stringify([source, target]);
+  }
+
+  // One connector per ordered pair: the colour and style come from the key
+  // edges of the pair alone, so parallel keys collapse into one line.
+  function keyGraphPairModels(graphDoc) {
+    const pairs = new Map();
+    graphDoc.edges.forEach((edge) => {
+      const key = keyGraphPairKey(edge.source, edge.target);
+      let pair = pairs.get(key);
+      if (pair === undefined) {
+        pair = {source: edge.source, target: edge.target, keyEdges: 0, writable: false};
+        pairs.set(key, pair);
+      }
+      if (edge.kind !== "key") return;
+      pair.keyEdges += 1;
+      if (!edge.read_only) pair.writable = true;
+    });
+    return [...pairs.values()].sort((first, second) =>
+      scalarCompare(first.source, second.source) || scalarCompare(first.target, second.target));
+  }
+
+  // The cycle-closing pairs of a depth-first search rooted in sorted-id order,
+  // whose outgoing edges are also walked in sorted-id order.  Self-loops are
+  // drawn as loops rather than return arcs.
+  function keyGraphBackPairs(graphDoc, sortedIds) {
+    const outgoing = new Map(sortedIds.map((id) => [id, new Set()]));
+    graphDoc.edges.forEach((edge) => {
+      if (edge.source !== edge.target) outgoing.get(edge.source).add(edge.target);
+    });
+    const neighbours = new Map();
+    sortedIds.forEach((id) => neighbours.set(id, [...outgoing.get(id)].sort(scalarCompare)));
+    const state = new Map();
+    const back = new Set();
+    sortedIds.forEach((root) => {
+      if (state.has(root)) return;
+      state.set(root, 1);
+      const stack = [[root, 0]];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        const targets = neighbours.get(frame[0]);
+        if (frame[1] >= targets.length) {
+          state.set(frame[0], 2);
+          stack.pop();
+          continue;
+        }
+        const target = targets[frame[1]];
+        frame[1] += 1;
+        if (state.get(target) === 1) {
+          back.add(keyGraphPairKey(frame[0], target));
+        } else if (!state.has(target)) {
+          state.set(target, 1);
+          stack.push([target, 0]);
+        }
+      }
+    });
+    return back;
+  }
+
+  // Each node's column is the longest path from the nodes no incoming edge
+  // reaches once the cycle-closing pairs are removed.  Every column keeps its
+  // nodes in sorted-id order.
+  function keyGraphColumns(graphDoc, pairs, backPairs, sortedIds) {
+    const incoming = new Map(sortedIds.map((id) => [id, 0]));
+    const forward = new Map(sortedIds.map((id) => [id, []]));
+    pairs.forEach((pair) => {
+      if (pair.source === pair.target ||
+          backPairs.has(keyGraphPairKey(pair.source, pair.target))) return;
+      forward.get(pair.source).push(pair.target);
+      incoming.set(pair.target, incoming.get(pair.target) + 1);
+    });
+    const depth = new Map(sortedIds.map((id) => [id, 0]));
+    const queue = sortedIds.filter((id) => incoming.get(id) === 0);
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const id = queue[cursor];
+      forward.get(id).forEach((target) => {
+        depth.set(target, Math.max(depth.get(target), depth.get(id) + 1));
+        incoming.set(target, incoming.get(target) - 1);
+        if (incoming.get(target) === 0) queue.push(target);
+      });
+    }
+    return depth;
+  }
+
+  function keyGraphPoint(point) {
+    return `${Math.round(point[0] * 10) / 10} ${Math.round(point[1] * 10) / 10}`;
+  }
+
+  // A label character takes one unit of the monospace face and a wide (East
+  // Asian or pictographic) one two, so a line of KEY_GRAPH_LINE_UNITS units
+  // fits inside the box.  A line prefers to end after a separator in its
+  // second half; the lines together hold the whole id.
+  function keyGraphCharacterUnits(character) {
+    return character.codePointAt(0) >= 0x1100 ? 2 : 1;
+  }
+
+  function keyGraphLabelLines(id) {
+    const characters = [...id];
+    const lines = [];
+    let start = 0;
+    while (start < characters.length) {
+      let end = start;
+      let units = 0;
+      while (end < characters.length &&
+          units + keyGraphCharacterUnits(characters[end]) <= KEY_GRAPH_LINE_UNITS) {
+        units += keyGraphCharacterUnits(characters[end]);
+        end += 1;
+      }
+      if (end < characters.length) {
+        for (let index = end - 1; index > start + (end - start) / 2; index -= 1) {
+          if (KEY_GRAPH_BREAK_AFTER.has(characters[index])) {
+            end = index + 1;
+            break;
+          }
+        }
+      }
+      lines.push(characters.slice(start, end).join(""));
+      start = end;
+    }
+    return lines.length > 0 ? lines : [""];
+  }
+
+  // The gap path of a double line ends just short of the arrow so the marker
+  // stays visible, as the mock-up's double line does.
+  function keyGraphShortenedEnd(control, end) {
+    const dx = end[0] - control[0];
+    const dy = end[1] - control[1];
+    const length = Math.hypot(dx, dy);
+    if (length <= 12) return end;
+    return [end[0] - (dx / length) * 12, end[1] - (dy / length) * 12];
+  }
+
+  // A curve is one cubic segment; a routed line is a polyline whose corners
+  // are rounded.  `trimEnd` stops the line short of its arrow.
+  function keyGraphRoutePath(route, trimEnd) {
+    const points = route.points.slice();
+    const last = points.length - 1;
+    if (trimEnd) points[last] = keyGraphShortenedEnd(points[last - 1], points[last]);
+    if (route.curve) {
+      return `M${keyGraphPoint(points[0])}C${keyGraphPoint(points[1])},` +
+        `${keyGraphPoint(points[2])},${keyGraphPoint(points[3])}`;
+    }
+    let path = `M${keyGraphPoint(points[0])}`;
+    for (let index = 1; index < last; index += 1) {
+      const previous = points[index - 1];
+      const corner = points[index];
+      const next = points[index + 1];
+      const fullNext = route.points[index + 1];
+      const before = Math.hypot(corner[0] - previous[0], corner[1] - previous[1]);
+      const after = Math.hypot(next[0] - corner[0], next[1] - corner[1]);
+      const fullAfter = Math.hypot(fullNext[0] - corner[0], fullNext[1] - corner[1]);
+      const radius = Math.min(KEY_GRAPH_CORNER, before / 2, fullAfter / 2, after);
+      if (radius <= 0) {
+        path += `L${keyGraphPoint(corner)}`;
+        continue;
+      }
+      const into = [
+        corner[0] - ((corner[0] - previous[0]) / before) * radius,
+        corner[1] - ((corner[1] - previous[1]) / before) * radius,
+      ];
+      const out = [
+        corner[0] + ((next[0] - corner[0]) / after) * radius,
+        corner[1] + ((next[1] - corner[1]) / after) * radius,
+      ];
+      path += `L${keyGraphPoint(into)}Q${keyGraphPoint(corner)},${keyGraphPoint(out)}`;
+    }
+    return `${path}L${keyGraphPoint(points[last])}`;
+  }
+
+  function keyGraphLegendLine(colour, style, double) {
+    const swatch = keyGraphSvgElement("svg", {
+      class: "key-graph-legend-swatch",
+      viewBox: "0 0 44 16",
+      "aria-hidden": "true",
+      "data-key-graph-colour": colour,
+      "data-key-graph-style": style,
+    });
+    swatch.append(keyGraphSvgElement("path", {
+      class: "key-graph-legend-line",
+      d: "M0 8H44",
+    }));
+    if (double) {
+      swatch.append(keyGraphSvgElement("path", {
+        class: "key-graph-legend-gap",
+        d: "M0 8H44",
+      }));
+    }
+    return swatch;
+  }
+
+  function keyGraphLegendBox(kind) {
+    const swatch = keyGraphSvgElement("svg", {
+      class: "key-graph-legend-swatch",
+      viewBox: "0 0 44 16",
+      "aria-hidden": "true",
+    });
+    swatch.append(keyGraphSvgElement("rect", {
+      class: "key-graph-legend-box",
+      "data-key-graph-kind": kind,
+      x: 2,
+      y: 1,
+      width: 40,
+      height: 14,
+      rx: 3,
+    }));
+    return swatch;
+  }
+
+  function keyGraphLegend() {
+    const legend = document.createElement("aside");
+    legend.className = "key-graph-legend";
+    const addHeading = (label) => {
+      const heading = document.createElement("h3");
+      heading.append(document.createTextNode(label));
+      legend.append(heading);
+    };
+    const addEntry = (swatch, label) => {
+      const row = document.createElement("div");
+      row.className = "key-graph-legend-entry";
+      row.append(swatch, document.createTextNode(label));
+      legend.append(row);
+    };
+    addHeading("Colour: access");
+    addEntry(keyGraphLegendLine("rail", "solid", false), "Read only");
+    addEntry(keyGraphLegendLine("warning", "solid", false), "Read and write");
+    addEntry(keyGraphLegendLine("muted", "dashed", false), "Secret with no key");
+    addHeading("Line style: keys");
+    addEntry(keyGraphLegendLine("rail", "solid", false), "Solid: one key");
+    addEntry(keyGraphLegendLine("rail", "double", true), "Double: two or more");
+    addEntry(keyGraphLegendLine("muted", "dashed", false), "Dashed: no key");
+    addHeading("Boxes");
+    addEntry(keyGraphLegendBox("repository"), "Repository");
+    addEntry(keyGraphLegendBox("unknown"), "Not identified");
+    addHeading("Arrows");
+    const arrows = document.createElement("p");
+    arrows.append(document.createTextNode(
+      "Point from the repository that is read to the one that reads it."));
+    legend.append(arrows);
+    return legend;
+  }
+
+  // The graph is built with DOM nodes and text nodes, so every file value is
+  // text and its escaped form is never parsed as markup.  The table is its
+  // text form, which is why the SVG is hidden from assistive technology.
+  function drawKeyGraph(graphDoc) {
+    const container = keyGraphBody.querySelector("[data-key-graph-drawing]");
+    if (container === null) return;
+    const sortedIds = graphDoc.nodes.map((node) => node.id).sort(scalarCompare);
+    const nodesById = new Map(graphDoc.nodes.map((node) => [node.id, node]));
+    const pairs = keyGraphPairModels(graphDoc);
+    const backPairs = keyGraphBackPairs(graphDoc, sortedIds);
+    const depth = keyGraphColumns(graphDoc, pairs, backPairs, sortedIds);
+    const columns = [];
+    const rows = new Map();
+    sortedIds.forEach((id) => {
+      const column = depth.get(id);
+      while (columns.length <= column) columns.push([]);
+      rows.set(id, columns[column].length);
+      columns[column].push(id);
+    });
+
+    // A forward pair between neighbouring columns is a curve; a return arc
+    // or a column-skipping pair is routed round the boxes on its own lane.
+    const connectors = pairs.map((pair) => {
+      const back = backPairs.has(keyGraphPairKey(pair.source, pair.target));
+      const span = depth.get(pair.target) - depth.get(pair.source);
+      let route = back ? "return" : span === 1 ? "curve" : "skip";
+      if (pair.source === pair.target) route = "loop";
+      return {
+        source: pair.source,
+        target: pair.target,
+        colour: pair.writable ? "warning" : pair.keyEdges > 0 ? "rail" : "muted",
+        style: pair.keyEdges === 0 ? "dashed" : pair.keyEdges === 1 ? "solid" : "double",
+        shape: route === "loop" ? "loop" : route === "return" ? "return" : "forward",
+        route,
+      };
+    });
+    const spanOf = (connector) =>
+      Math.abs(depth.get(connector.target) - depth.get(connector.source));
+    // Shorter spans take the lanes nearest the boxes, so wider lanes nest
+    // around them; the sort is stable, so equal spans keep pair order.
+    const laned = (route) => connectors
+      .filter((connector) => connector.route === route)
+      .sort((first, second) => spanOf(first) - spanOf(second));
+    const returns = laned("return");
+    const skips = laned("skip");
+    returns.forEach((connector, lane) => { connector.lane = lane; });
+    skips.forEach((connector, lane) => { connector.lane = lane; });
+
+    const sides = new Map(sortedIds.map((id) => [id, {out: [], in: []}]));
+    connectors.forEach((connector) => {
+      if (connector.route === "loop") return;
+      sides.get(connector.source).out.push(connector);
+      sides.get(connector.target).in.push(connector);
+    });
+    const labels = new Map(sortedIds.map((id) => [id, keyGraphLabelLines(id)]));
+    const heights = new Map(sortedIds.map((id) => {
+      const side = sides.get(id);
+      return [id, Math.max(
+        KEY_GRAPH_NODE_MIN_HEIGHT,
+        labels.get(id).length * KEY_GRAPH_LINE_HEIGHT + 2 * KEY_GRAPH_LABEL_PAD,
+        (Math.max(side.out.length, side.in.length) + 1) * KEY_GRAPH_PORT_GAP,
+      )];
+    }));
+
+    const leaving = columns.map(() => 0);
+    const entering = columns.map(() => 0);
+    [...returns, ...skips].forEach((connector) => {
+      leaving[depth.get(connector.source)] += 1;
+      entering[depth.get(connector.target)] += 1;
+    });
+    const trackSpan = (count) =>
+      count > 0 ? KEY_GRAPH_TRACK_MARGIN + (count - 1) * KEY_GRAPH_TRACK_GAP : 0;
+    let gap = KEY_GRAPH_COLUMN_GAP;
+    for (let column = 0; column + 1 < columns.length; column += 1) {
+      gap = Math.max(gap, trackSpan(leaving[column]) + trackSpan(entering[column + 1]) +
+        2 * KEY_GRAPH_TRACK_MARGIN);
+    }
+    const columnX = columns.map((ids, column) => KEY_GRAPH_PADDING + trackSpan(entering[0]) +
+      column * (KEY_GRAPH_NODE_WIDTH + gap));
+    const lastColumn = columns.length - 1;
+    const width = columnX[lastColumn] + KEY_GRAPH_NODE_WIDTH + trackSpan(leaving[lastColumn]) +
+      KEY_GRAPH_PADDING;
+
+    const topLoop = connectors.some((connector) =>
+      connector.route === "loop" && rows.get(connector.source) === 0);
+    const boxesTop = KEY_GRAPH_PADDING +
+      (returns.length > 0 ? (returns.length - 1) * KEY_GRAPH_LANE_GAP + KEY_GRAPH_LANE_MARGIN : 0) +
+      (topLoop ? KEY_GRAPH_LOOP_HEIGHT : 0);
+    const positions = new Map();
+    let boxesBottom = boxesTop;
+    columns.forEach((ids, column) => {
+      let y = boxesTop;
+      ids.forEach((id) => {
+        positions.set(id, {x: columnX[column], y, height: heights.get(id)});
+        boxesBottom = Math.max(boxesBottom, y + heights.get(id));
+        y += heights.get(id) + KEY_GRAPH_ROW_GAP;
+      });
+    });
+    const height = boxesBottom + KEY_GRAPH_PADDING +
+      (skips.length > 0 ? KEY_GRAPH_LANE_MARGIN + (skips.length - 1) * KEY_GRAPH_LANE_GAP : 0);
+    const laneY = (connector) => (connector.route === "return"
+      ? KEY_GRAPH_PADDING + (returns.length - 1 - connector.lane) * KEY_GRAPH_LANE_GAP
+      : boxesBottom + KEY_GRAPH_LANE_MARGIN + connector.lane * KEY_GRAPH_LANE_GAP);
+
+    // Each connector has its own port on a box side: return arcs at the top,
+    // curves in the order of the boxes they join, skipping lines at the bottom.
+    const centreY = (id) => positions.get(id).y + positions.get(id).height / 2;
+    const routeRank = {return: 0, curve: 1, skip: 2};
+    const sideOrder = (other) => (first, second) =>
+      routeRank[first.route] - routeRank[second.route] ||
+      (first.route === "curve"
+        ? centreY(other(first)) - centreY(other(second))
+        : first.lane - second.lane);
+    sortedIds.forEach((id) => {
+      const side = sides.get(id);
+      const box = positions.get(id);
+      side.out.sort(sideOrder((connector) => connector.target));
+      side.in.sort(sideOrder((connector) => connector.source));
+      side.out.forEach((connector, index) => {
+        connector.startY = box.y + (box.height * (index + 1)) / (side.out.length + 1);
+      });
+      side.in.forEach((connector, index) => {
+        connector.endY = box.y + (box.height * (index + 1)) / (side.in.length + 1);
+      });
+    });
+    // Each routed connector has its own vertical track in the gap beside its
+    // source and beside its target; the tracks nearest a box serve its
+    // highest return arcs and its lowest skipping lines, so the short
+    // horizontal runs onto the tracks do not cross other tracks.
+    const routed = [...returns, ...skips];
+    const byStart = (direction) => (first, second) => direction * (first.startY - second.startY);
+    const byEnd = (direction) => (first, second) => direction * (first.endY - second.endY);
+    columns.forEach((ids, column) => {
+      const from = (route) => routed.filter((connector) =>
+        connector.route === route && depth.get(connector.source) === column);
+      const into = (route) => routed.filter((connector) =>
+        connector.route === route && depth.get(connector.target) === column);
+      [...from("return").sort(byStart(1)), ...from("skip").sort(byStart(-1))]
+        .forEach((connector, index) => {
+          connector.leaveX = columnX[column] + KEY_GRAPH_NODE_WIDTH + KEY_GRAPH_TRACK_MARGIN +
+            index * KEY_GRAPH_TRACK_GAP;
+        });
+      [...into("return").sort(byEnd(1)), ...into("skip").sort(byEnd(-1))]
+        .forEach((connector, index) => {
+          connector.enterX = columnX[column] - KEY_GRAPH_TRACK_MARGIN -
+            index * KEY_GRAPH_TRACK_GAP;
+        });
+    });
+
+    const svg = keyGraphSvgElement("svg", {
+      class: "key-graph-svg",
+      "aria-hidden": "true",
+      width,
+      height,
+      viewBox: `0 0 ${width} ${height}`,
+    });
+    const defs = keyGraphSvgElement("defs", {});
+    KEY_GRAPH_ARROW_COLOURS.forEach((colour) => {
+      const marker = keyGraphSvgElement("marker", {
+        id: `key-graph-arrow-${colour}`,
+        viewBox: "0 0 10 10",
+        refX: 9,
+        refY: 5,
+        markerUnits: "userSpaceOnUse",
+        markerWidth: 11,
+        markerHeight: 11,
+        orient: "auto",
+      });
+      marker.append(keyGraphSvgElement("path", {
+        class: `key-graph-arrow key-graph-arrow-${colour}`,
+        d: "M0 0L10 5L0 10z",
+      }));
+      defs.append(marker);
+    });
+    svg.append(defs);
+    connectors.forEach((connector) => {
+      const source = positions.get(connector.source);
+      const target = positions.get(connector.target);
+      const right = source.x + KEY_GRAPH_NODE_WIDTH;
+      let route;
+      if (connector.route === "loop") {
+        const top = source.y;
+        route = {curve: true, points: [
+          [right - 56, top],
+          [right - 56, top - KEY_GRAPH_LOOP_HEIGHT],
+          [right - 14, top - KEY_GRAPH_LOOP_HEIGHT],
+          [right - 14, top],
+        ]};
+      } else if (connector.route === "curve") {
+        const reach = (target.x - right) / 2;
+        route = {curve: true, points: [
+          [right, connector.startY],
+          [right + reach, connector.startY],
+          [target.x - reach, connector.endY],
+          [target.x, connector.endY],
+        ]};
+      } else {
+        const lane = laneY(connector);
+        route = {curve: false, points: [
+          [right, connector.startY],
+          [connector.leaveX, connector.startY],
+          [connector.leaveX, lane],
+          [connector.enterX, lane],
+          [connector.enterX, connector.endY],
+          [target.x, connector.endY],
+        ]};
+      }
+      const group = keyGraphSvgElement("g", {
+        class: "key-graph-edge",
+        "data-key-graph-source": connector.source,
+        "data-key-graph-target": connector.target,
+        "data-key-graph-colour": connector.colour,
+        "data-key-graph-style": connector.style,
+        "data-key-graph-shape": connector.shape,
+      });
+      group.append(keyGraphSvgElement("path", {
+        class: "key-graph-edge-line",
+        d: keyGraphRoutePath(route, false),
+        "marker-end": `url(#key-graph-arrow-${connector.colour})`,
+      }));
+      if (connector.style === "double") {
+        group.append(keyGraphSvgElement("path", {
+          class: "key-graph-edge-gap",
+          d: keyGraphRoutePath(route, true),
+        }));
+      }
+      svg.append(group);
+    });
+    sortedIds.forEach((id) => {
+      const node = nodesById.get(id);
+      const position = positions.get(id);
+      const group = keyGraphSvgElement("g", {
+        class: "key-graph-node-group",
+        "data-key-graph-node": id,
+        "data-key-graph-kind": node.kind,
+      });
+      group.append(keyGraphSvgElement("rect", {
+        class: "key-graph-node",
+        "data-key-graph-kind": node.kind,
+        x: position.x,
+        y: position.y,
+        width: KEY_GRAPH_NODE_WIDTH,
+        height: position.height,
+        rx: 8,
+      }));
+      const label = keyGraphSvgElement("text", {
+        class: "key-graph-node-label",
+        "text-anchor": "middle",
+      });
+      const lines = labels.get(id);
+      const blockTop = position.y + (position.height - lines.length * KEY_GRAPH_LINE_HEIGHT) / 2;
+      lines.forEach((line, index) => {
+        const span = keyGraphSvgElement("tspan", {
+          x: position.x + KEY_GRAPH_NODE_WIDTH / 2,
+          y: blockTop + index * KEY_GRAPH_LINE_HEIGHT + 12,
+        });
+        span.append(document.createTextNode(line));
+        label.append(span);
+      });
+      group.append(label);
+      svg.append(group);
+    });
+    container.append(svg, keyGraphLegend());
+  }
+
+  function keyGraphSetDimmed(source, target) {
+    keyGraphBody.querySelectorAll("g.key-graph-edge").forEach((group) => {
+      const active = source !== null &&
+        group.getAttribute("data-key-graph-source") === source &&
+        group.getAttribute("data-key-graph-target") === target;
+      group.classList.toggle("dim", source !== null && !active);
+    });
+  }
+
+  function bindKeyGraphHover() {
+    keyGraphBody.querySelectorAll("tr[data-key-graph-source]").forEach((row) => {
+      row.addEventListener("mouseenter", () => {
+        keyGraphSetDimmed(
+          row.getAttribute("data-key-graph-source"),
+          row.getAttribute("data-key-graph-target"));
+      });
+      row.addEventListener("mouseleave", () => keyGraphSetDimmed(null, null));
+    });
+  }
+
+  function keyGraphPathHtml(path) {
+    return `<p>Nyx looked here:</p><p><code class="key-graph-path">${text(path)}</code></p>`;
+  }
+
+  function keyGraphStateHtml(outcome) {
+    if (outcome.state === "absent") {
+      return `<section class="key-graph-panel key-graph-state">` +
+        `<h2>No deploy-key file</h2>` +
+        keyGraphPathHtml(outcome.path) +
+        `<p class="key-graph-muted">Any tool can produce this file. ` +
+        `The format is described in the deploy-key graph format document ` +
+        `(<code>docs/deploy-key-graph-format.md</code>).</p></section>`;
+    }
+    if (outcome.state === "unreadable" || outcome.state === "invalid" ||
+        outcome.state === "unsupported") {
+      let detail;
+      if (outcome.state === "unsupported") {
+        const version = typeof outcome.version_text === "string" &&
+          outcome.version_text !== ""
+          ? outcome.version_text
+          : String(outcome.version);
+        detail = `The file version is unsupported: version ${text(version)}. ` +
+          `Nyx reads version 1.`;
+      } else if (outcome.state === "unreadable") {
+        detail = `The file is unreadable: ${text(outcome.reason)}`;
+      } else {
+        detail = `The file is invalid: ${text(outcome.reason)}`;
+      }
+      return `<section class="key-graph-panel key-graph-state key-graph-error">` +
+        `<h2>This file cannot be shown</h2>` +
+        `<p>${detail}</p>` +
+        `<p>Checked path: <code class="key-graph-path">${text(outcome.path)}</code></p>` +
+        `</section>`;
+    }
+    return `<section class="key-graph-panel key-graph-state key-graph-error">` +
+      `<h2>Nyx could not read the deploy-key state</h2>` +
+      `<p>The next check reads the file again.</p></section>`;
+  }
+
+  // Each age span keeps its one text node.  Updating the node's data leaves a
+  // selection inside the age text in place, and an unchanged age mutates nothing.
+  function updateKeyGraphAges() {
+    const now = Date.now();
+    keyGraphBody.querySelectorAll("[data-key-graph-age]").forEach((element) => {
+      const words = ageWords(element.getAttribute("data-key-graph-age-at"), now);
+      const node = element.firstChild;
+      if (node !== null && node === element.lastChild && node.nodeType === Node.TEXT_NODE) {
+        if (node.data !== words) node.data = words;
+        return;
+      }
+      element.textContent = words;
+    });
+  }
+
+  function sameKeyGraph(first, second) {
+    return JSON.stringify(first) === JSON.stringify(second);
+  }
+
+  function renderKeyGraph() {
+    if (keyGraphOutcome === null) return;
+    const outcome = keyGraphOutcome;
+    if (outcome.state === "ready" && renderedKeyGraph !== null &&
+        sameKeyGraph(outcome.graph, renderedKeyGraph)) {
+      updateKeyGraphAges();
+      return;
+    }
+    if (outcome.state === "ready") {
+      renderedKeyGraph = outcome.graph;
+      keyGraphBody.innerHTML = keyGraphReadyHtml(outcome.graph);
+      if (outcome.graph.edges.length > 0) {
+        drawKeyGraph(outcome.graph);
+        bindKeyGraphHover();
+      }
+      return;
+    }
+    renderedKeyGraph = null;
+    keyGraphBody.innerHTML = keyGraphStateHtml(outcome);
+  }
+
+  // One key-graph read at most is in flight, and only while the view is shown:
+  // a tick or return that finds one running sends none.
+  function requestKeyGraph() {
+    if (keyGraphBusy || shownView !== VIEW_KEYS) return;
+    keyGraphBusy = true;
+    fetch(KEY_GRAPH_ROUTE, {cache: "no-store"})
+      .then(async (response) => {
+        if (!response.ok) return {state: "unavailable"};
+        let payload = null;
+        try {
+          payload = JSON.parse(await response.text());
+        } catch (_) {
+          return {state: "unavailable"};
+        }
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+          return {state: "unavailable"};
+        }
+        if (!["absent", "unreadable", "invalid", "unsupported", "ready"]
+          .includes(payload.state) || typeof payload.path !== "string") {
+          return {state: "unavailable"};
+        }
+        if (payload.state === "ready" &&
+            (!payload.graph || typeof payload.graph !== "object")) {
+          return {state: "unavailable"};
+        }
+        return payload;
+      })
+      .catch(() => ({state: "unavailable"}))
+      .then((outcome) => {
+        keyGraphBusy = false;
+        keyGraphOutcome = outcome;
+        if (shownView === VIEW_KEYS) renderKeyGraph();
+      });
+  }
+
   // Show one work item on the board: the selection moves to it and is never
   // toggled off, and a search that hides its card is cleared first.  The button
   // is drawn only beside a card the board shows, so the path is one of them.
@@ -5438,6 +6238,9 @@
   viewCheckoutsButton.addEventListener("click", () => {
     if (shownView !== VIEW_CHECKOUTS) setShownView(VIEW_CHECKOUTS);
   });
+  viewKeysButton.addEventListener("click", () => {
+    if (shownView !== VIEW_KEYS) setShownView(VIEW_KEYS);
+  });
   stageOrderList.addEventListener("click", (event) => {
     if (settingsBusy && event.target.closest(".stage-completed-toggle")) {
       event.preventDefault();
@@ -5560,6 +6363,7 @@
   function checkNow() {
     request("poll");
     requestCheckouts();
+    requestKeyGraph();
   }
   window.setInterval(checkNow, POLL_INTERVAL);
   document.addEventListener("visibilitychange", () => {

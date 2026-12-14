@@ -25,6 +25,7 @@ EXPECTED_MODULES = {
     "nyx/checkout_join.py",
     "nyx/checkouts.py",
     "nyx/cli.py",
+    "nyx/key_graph.py",
     "nyx/models.py",
     "nyx/_native_claim.py",
     "nyx/desktop.py",

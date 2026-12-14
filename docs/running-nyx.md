@@ -1278,7 +1278,8 @@ Hovering the status text shows it in full.
 The application serves the board on the fixed loopback address without caller
 authentication, so other local accounts on the same host can read the catalog and
 workspace path, change board settings, and change the active workspace's checkout
-folders and GitHub lookup. It does not edit specifications. It has no automatic startup, auto-update, remote
+folders and GitHub lookup. They can also read the deploy-key file's contents and
+path. It does not edit specifications. It has no automatic startup, auto-update, remote
 or shared hosting, cross-host configuration synchronization, or agent
 execution. Configuration and runtime state still live under `.nyx` in your home
 directory. The private worker helper can also collect checkout state, although
@@ -1541,7 +1542,7 @@ per tab until reload: another open tab keeps its current choice until it reloads
 
 ## Use the Repositories view
 
-The board header has a **Board** and a **Repositories** switch. **Repositories** shows
+The board header has a **Board**, **Repositories** and **Deploy keys** switch. **Repositories** shows
 the same checkout state that `nyx checkouts` prints, read from Nyx's last
 successful checkout scan: the repositories under your configured checkout
 folders, their clones, branches and linked worktrees, and the work items whose
@@ -1705,6 +1706,65 @@ section is where you add one, and
 [Checkout folders](workspaces.md#checkout-folders) also describes the hand edit
 for use without the board.
 
+## Use the Deploy keys view
+
+The header switch offers **Board**, **Repositories** and **Deploy keys**.
+**Deploy keys** shows the local deploy-key graph file that any tool can
+produce. The switch offers the view also when no deploy-key file exists. The
+view reads the file through the local server without changing it and never
+contacts GitHub. The file format is described in the
+[deploy-key graph format](deploy-key-graph-format.md).
+
+Nyx looks for the file at `$XDG_STATE_HOME/deploy-key-graph/graph.json` when
+`XDG_STATE_HOME` is set to an absolute path. Otherwise it reads
+`~/.local/state/deploy-key-graph/graph.json` under the account's home folder.
+The same rule applies on every platform, from the environment of the Nyx
+process. Nyx ignores a relative `XDG_STATE_HOME` value and uses the home
+default.
+
+The view shows one of the five file states: `absent`, `unreadable`, `invalid`,
+`unsupported` or `ready`. An `absent` state gives the checked path and says any
+tool can produce the file. The `unreadable`, `invalid` and `unsupported` states
+give the checked path and the reason or version, and the view shows no stale
+graph for a broken file. A failed request shows an unavailable message, and the
+next check reads the file again.
+
+A `ready` file shows the collection date and its age. Each shown date has an age
+against the current time, and an unchanged file refreshes those ages in place
+every ten seconds. No age changes a row's colour or adds a warning threshold.
+
+The view draws one box for each node and one connector for each ordered pair of
+nodes. Each node id is its box label, wrapped inside the box when needed. The
+connectors point from the repository that is read to the repository that reads
+it. Boxes for `repository` nodes are solid, and boxes for `unknown` nodes are
+dashed. A solid connector means one key, a double connector means two or more
+keys, and a dashed connector means no key. A rail connector is read only, a
+warning connector is read and write, and a muted dashed connector is a secret
+with no key.
+
+The legend to the right has the headings **Colour: access**, **Line style:
+keys**, **Boxes** and **Arrows**. It names **Read only**, **Read and write**,
+**Secret with no key**, **Solid: one key**, **Double: two or more**, **Dashed:
+no key**, **Repository** and **Not identified**. It says the arrows point from
+the repository that is read to the one that reads it. Hovering an edge row
+dims every other connector.
+
+Below the drawing, the edge table has one row per edge in file order. Its
+columns are **Repository read**, **Read by**, **Key title**, **Access**,
+**Added**, **Last used (as of collection)**, **Reader known from** and **Secret
+in**. A secret-only row shows its key and no key details. The table's node ids,
+key titles and key text appear as they do in the file. Access reads **Read only**
+or **Read and write**. Added and Last used show a local date and its age against
+now. Last used reads **Never** when the file holds no last use. Reader known
+from reads **title and secret**, **secret** or **Unknown**. Secret in joins the
+store names with commas, or shows a dash when the list is empty.
+
+The view requests the file only while it is shown: on showing, on each
+ten-second check, and on window focus or return. One request is in flight at a
+time. While **Deploy keys** is shown, **Search**, the board-only controls and
+the work item panel are hidden. The search query is kept for the other views.
+Switching away and back keeps the search query and the board filter.
+
 ## Capture and review the fictional example
 
 The checked-in images use only fictional data. Three show the complete
@@ -1719,10 +1779,12 @@ its normal local server and scanner. Do not use a private workspace for a public
 example.
 
 Use an isolated temporary account home outside the repository for every fixture
-setup, start, status, and stop command and the browser session. Stop the owner's
-Nyx instance first, record the SHA-256 of the owner's `.nyx/config/config.json`,
-and verify that `/api/workspace` reports the fixture root before saving board
-settings. After visual acceptance, stop the isolated
+setup, start, status, and stop command and the browser session. Set
+`XDG_STATE_HOME` to a folder inside that home for every fixture command and the
+browser session. Then no deploy-key file of the owner's can be read. Stop the
+owner's Nyx instance first, record the SHA-256 of the owner's
+`.nyx/config/config.json`, and verify that `/api/workspace` reports the fixture
+root before saving board settings. After visual acceptance, stop the isolated
 instance, remove its temporary home, and confirm the owner's configuration hash
 is unchanged.
 
@@ -1766,8 +1828,9 @@ selected card and filepath. Both omit the empty dimensions. The third remains
 dark with the same selected card and filepath,
 unchecks compact view, and shows the empty Planning row and Community_Resources
 column. All three omit the finished Done row and permit card and have no issues
-panel. Each board image shows the **Board** and **Repositories** switch in the
-toolbar with **Board** selected.
+panel. Each of the four images shows the **Board**, **Repositories** and
+**Deploy keys** switch in the toolbar, with the named view selected. Each board
+image selects **Board**, and the fourth image selects **Repositories**.
 
 The fourth image is dark, 1600 × 1200, with **Repositories** selected and **Hide
 quiet repositories** checked. It shows the status line and the closed
@@ -1876,5 +1939,6 @@ Nyx reads specification files without modifying them. Setup and runtime commands
 do write account-local configuration and runtime state. The service is intended
 for use on a fixed loopback interface without caller authentication, so other local
 accounts on the same host can read the catalog and workspace path, change board
-settings, and change the active workspace's checkout folders and GitHub lookup;
-shared or remote hosting is not supported.
+settings, and change the active workspace's checkout folders and GitHub lookup.
+They can also read the deploy-key file's contents and path. Shared or remote
+hosting is not supported.

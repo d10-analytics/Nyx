@@ -30,10 +30,11 @@ README is narrative only.
 - Depends on `spec-format` (the header cut, header reader and parser, metadata
   readers, and the branch-name lexical rule), `protocols` (schema constants, field limits, text helpers, and the
   canonical digest helper) and `account-state` (completed-stage validation).
-- Used by `checkouts` and `application-serving`.
+- Used by `checkouts`, `application-serving`, and `key-graph`.
 
 ## Cross-system invariants
 
 - `MAX_OUTPUT_BYTES` is the single byte bound for a rendered catalog, a
-  rendered checkout document, and the worker's stdout. `checkouts` and
-  `application-serving` reuse it and never define their own.
+  rendered checkout document, a deploy-key graph read, and the worker's
+  stdout. `checkouts`, `application-serving`, and `key-graph` reuse it and
+  never define their own.

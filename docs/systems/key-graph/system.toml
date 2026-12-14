@@ -1,0 +1,5 @@
+schema_version = 1
+name = "key-graph"
+files = [
+    "nyx/key_graph.py",
+]

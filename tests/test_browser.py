@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
+from key_graph_fixtures import graph_document, graph_path, write_graph
 from test_checkouts import (
     clone,
     commit_file,
@@ -944,6 +945,30 @@ window.fetch = function (...args) {
   }
   if (route.includes("/api/catalog")) window.fetchStarts.catalog++;
   return nyxCountFetch(...args);
+};
+"""
+
+# Counts all three reads of a page and records the key-graph response status;
+# the start count increments synchronously inside the fetch call.
+KEY_GRAPH_FETCH_COUNTER = """
+window.fetchStarts = {catalog: 0, checkouts: 0, keyGraph: 0};
+window.keyGraphResponses = [];
+const nyxCountKeyGraphFetch = window.fetch;
+window.fetch = function (...args) {
+  const route = String(args[0]);
+  if (route.includes("/api/checkouts")) window.fetchStarts.checkouts++;
+  if (route.includes("/api/catalog")) window.fetchStarts.catalog++;
+  if (route.includes("/api/key-graph")) {
+    window.fetchStarts.keyGraph++;
+    return nyxCountKeyGraphFetch(...args).then(function (response) {
+      window.keyGraphResponses.push(response.status);
+      return response;
+    }, function (error) {
+      window.keyGraphResponses.push(0);
+      throw error;
+    });
+  }
+  return nyxCountKeyGraphFetch(...args);
 };
 """
 
@@ -7245,6 +7270,7 @@ def test_checkouts_view_switch_remembers_the_view_and_keeps_preferences(
     "init_script,expected",
     [
         ("localStorage.setItem('spec-tracker-view', 'checkouts');", "checkouts"),
+        ("localStorage.setItem('spec-tracker-view', 'keys');", "keys"),
         ("localStorage.setItem('spec-tracker-view', 'somewhere-else');", "board"),
         (
             "Object.defineProperty(window, 'localStorage', {"
@@ -7252,26 +7278,43 @@ def test_checkouts_view_switch_remembers_the_view_and_keeps_preferences(
             "board",
         ),
     ],
-    ids=["stored-checkouts", "unknown-value", "blocked-storage"],
+    ids=["stored-checkouts", "stored-keys", "unknown-value", "blocked-storage"],
 )
 def test_checkouts_view_starts_in_board_without_a_known_value(
-    open_page, real_checkouts, init_script, expected
+    open_page, real_checkouts, init_script, expected, monkeypatch, tmp_path
 ):
-    """A fresh browser, an unknown value and blocked storage fall back to Board."""
+    """A stored view opens it; an unknown value and blocked storage fall back to Board."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     page = open_page(
         StaticClient(real_checkouts.catalog),
         fake_clock=True,
-        init_script=init_script + RESPONSE_RECORDER,
+        init_script=init_script + RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
     )
     wait_for_responses(page, "checkoutsResponses", 1)
+    if expected == "keys":
+        wait_for_responses(page, "keyGraphResponses", 1)
     settle_frames(page)
-    if expected == "checkouts":
+    starts = page.evaluate("window.fetchStarts")
+    assert starts["keyGraph"] == (1 if expected == "keys" else 0)
+    if expected == "keys":
+        playwright.expect(page.locator("#key-graph")).to_be_visible()
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-board").get_attribute("aria-pressed") == "false"
+        assert page.locator("#view-checkouts").get_attribute("aria-pressed") == "false"
+        playwright.expect(page.locator("#board")).to_be_hidden()
+        playwright.expect(page.locator("#checkouts")).to_be_hidden()
+        assert page.locator("#filter").is_hidden()
+    elif expected == "checkouts":
         playwright.expect(page.locator("#checkouts")).to_be_visible()
         assert page.locator("#view-checkouts").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "false"
     else:
         playwright.expect(page.locator("#board")).to_be_visible()
         assert page.locator("#view-board").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "false"
         assert page.locator("#checkouts").evaluate(
+            "view => getComputedStyle(view).display") == "none"
+        assert page.locator("#key-graph").evaluate(
             "view => getComputedStyle(view).display") == "none"
     # Switching works in every case, including with storage unavailable.
     page.locator("#view-checkouts").click()
@@ -15276,3 +15319,1033 @@ def test_board_marks_clean_synced_projects_and_follows_each_scan(
     page.get_by_label("Hide empty rows and columns", exact=True).uncheck()
     playwright.expect(page.locator(".no-eligible-stages")).to_be_visible()
     expect_headings(marked)
+
+
+# ---------------------------------------------------------------------------
+# The Deploy keys view
+# ---------------------------------------------------------------------------
+
+
+def key_graph_client_state(page):
+    """The fetch starts and completed responses the page has recorded."""
+    return page.evaluate(
+        "() => ({"
+        " starts: {...window.fetchStarts},"
+        " catalog: window.catalogResponses.length,"
+        " checkouts: window.checkoutsResponses.length,"
+        " keyGraph: window.keyGraphResponses.length"
+        "})"
+    )
+
+
+def key_graph_wait_responses(page, catalog, checkouts, key_graph, timeout=5000):
+    """Wait for those response counts, then let the page's continuations run."""
+    page.wait_for_function(
+        "(expected) => window.catalogResponses.length >= expected.catalog &&"
+        " window.checkoutsResponses.length >= expected.checkouts &&"
+        " window.keyGraphResponses.length >= expected.keyGraph",
+        arg={"catalog": catalog, "checkouts": checkouts, "keyGraph": key_graph},
+        timeout=timeout,
+    )
+    for _ in range(4):
+        settle_frames(page)
+
+
+def key_graph_start_delta(page, before):
+    """The fetch starts each route gained since ``before``."""
+    after = page.evaluate("() => ({...window.fetchStarts})")
+    return {name: after[name] - before[name] for name in after}
+
+
+def key_graph_local_date(value):
+    """The view's local date for one UTC timestamp."""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    return moment.strftime("%Y-%m-%d")
+
+
+def key_graph_age_words(value, reference):
+    """The view's age words for one UTC timestamp against a reference instant."""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    observed = datetime.fromisoformat(reference.replace("Z", "+00:00"))
+    minutes = int(max(0, (observed - moment).total_seconds()) // 60)
+    if minutes < 1:
+        return "<1 min"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} h"
+    return f"{hours // 24} d"
+
+
+def key_graph_moment_words(value, reference):
+    return f"{key_graph_local_date(value)} ({key_graph_age_words(value, reference)} ago)"
+
+
+def test_deploy_keys_view_switch_keeps_search_and_board_state(
+    open_page, monkeypatch, tmp_path
+):
+    """One view at a time, focus on the pressed switch, search and boxes kept."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    board_switch = page.locator("#view-board")
+    checkouts_switch = page.locator("#view-checkouts")
+    keys_switch = page.locator("#view-keys")
+    filter_field = page.locator("#filter")
+    search_label = page.locator('label[for="filter"]')
+    terminal = page.get_by_label("Hide terminal rows", exact=True)
+    compact = page.get_by_label("Hide empty rows and columns", exact=True)
+    quiet = page.get_by_label("Hide quiet repositories", exact=True)
+
+    assert board_switch.get_attribute("aria-pressed") == "true"
+    assert checkouts_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.inner_text() == "Deploy keys"
+    assert page.locator("#key-graph h1").inner_text() == "Deploy keys"
+    assert page.locator("#board").is_visible()
+    assert page.locator("#key-graph").is_hidden()
+    assert page.locator("#checkouts").is_hidden()
+    assert terminal.is_visible()
+    assert compact.is_visible()
+    assert quiet.is_hidden()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert page.locator("#work-item-panel").is_visible()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+
+    filter_field.fill("gate")
+    playwright.expect(page.locator("#board .card:visible")).to_have_count(1)
+    assert "Gate step" in page.locator("#board .card:visible").inner_text()
+    terminal.uncheck()
+    compact.uncheck()
+    assert not terminal.is_checked()
+    assert not compact.is_checked()
+    page.locator("#board .card:visible").click()
+    playwright.expect(page.locator("#work-item-panel")).to_be_visible()
+
+    keys_switch.click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    playwright.expect(page.locator("#board")).to_be_hidden()
+    playwright.expect(page.locator("#checkouts")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "false"
+    assert checkouts_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.get_attribute("aria-pressed") == "true"
+    assert page.evaluate("document.activeElement.id") == "view-keys"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "keys"
+    assert terminal.is_hidden()
+    assert compact.is_hidden()
+    assert quiet.is_hidden()
+    assert search_label.is_hidden()
+    assert filter_field.is_hidden()
+    assert page.locator("#work-item-panel").is_hidden()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+    assert filter_field.input_value() == "gate"
+    wait_for_responses(page, "keyGraphResponses", 1)
+    settle_frames(page)
+
+    board_switch.click()
+    playwright.expect(page.locator("#board")).to_be_visible()
+    playwright.expect(page.locator("#key-graph")).to_be_hidden()
+    playwright.expect(page.locator("#checkouts")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "true"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("document.activeElement.id") == "view-board"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "board"
+    assert terminal.is_visible()
+    assert compact.is_visible()
+    assert not terminal.is_checked()
+    assert not compact.is_checked()
+    assert quiet.is_hidden()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert filter_field.input_value() == "gate"
+    assert page.locator("#work-item-panel").is_visible()
+    playwright.expect(page.locator("#board .card:visible")).to_have_count(1)
+    assert "Gate step" in page.locator("#board .card:visible").inner_text()
+
+    checkouts_switch.click()
+    playwright.expect(page.locator("#checkouts")).to_be_visible()
+    playwright.expect(page.locator("#board")).to_be_hidden()
+    playwright.expect(page.locator("#key-graph")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "false"
+    assert checkouts_switch.get_attribute("aria-pressed") == "true"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("document.activeElement.id") == "view-checkouts"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "checkouts"
+    assert terminal.is_hidden()
+    assert compact.is_hidden()
+    assert quiet.is_visible()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert page.locator("#work-item-panel").is_hidden()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+
+
+def test_key_graph_fetch_lifecycle_follows_the_shown_view(
+    open_page, monkeypatch, tmp_path
+):
+    """Only the shown Deploy keys view asks for the key graph; the other reads stay."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    assert page.evaluate("window.fetchStarts") == {
+        "catalog": 1, "checkouts": 1, "keyGraph": 0,
+    }
+
+    def expect_delta(action, key_graph):
+        before = key_graph_client_state(page)
+        action()
+        delta = key_graph_start_delta(page, before["starts"])
+        assert delta == {"catalog": 1, "checkouts": 1, "keyGraph": key_graph}
+        key_graph_wait_responses(
+            page,
+            before["catalog"] + 1,
+            before["checkouts"] + 1,
+            before["keyGraph"] + key_graph,
+        )
+
+    def tick(key_graph):
+        expect_delta(lambda: page.clock.fast_forward(POLL_INTERVAL_MS), key_graph)
+
+    def focus(key_graph):
+        expect_delta(
+            lambda: page.evaluate("() => window.dispatchEvent(new Event('focus'))"),
+            key_graph,
+        )
+
+    def return_to_page(key_graph):
+        expect_delta(
+            lambda: page.evaluate(
+                "() => document.dispatchEvent(new Event('visibilitychange'))"
+            ),
+            key_graph,
+        )
+
+    tick(0)
+    focus(0)
+    return_to_page(0)
+
+    before = key_graph_client_state(page)
+    page.locator("#view-checkouts").click()
+    playwright.expect(page.locator("#checkouts")).to_be_visible()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 0,
+    }
+    tick(0)
+    focus(0)
+
+    from nyx import server as server_module
+
+    real_read_key_graph = server_module.read_key_graph
+    entered = threading.Event()
+    release = threading.Event()
+    held = {"active": True}
+
+    def held_read_key_graph():
+        if held["active"]:
+            held["active"] = False
+            entered.set()
+            release.wait(timeout=10)
+        return real_read_key_graph()
+
+    monkeypatch.setattr(server_module, "read_key_graph", held_read_key_graph)
+    before = key_graph_client_state(page)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 1,
+    }
+    assert entered.wait(timeout=10), "the held key-graph read never started"
+
+    # A tick and a focus that find the first read pending send no second one.
+    tick(0)
+    focus(0)
+    pending = key_graph_client_state(page)
+    release.set()
+    key_graph_wait_responses(
+        page, pending["catalog"], pending["checkouts"], pending["keyGraph"] + 1
+    )
+    assert page.evaluate("window.keyGraphResponses") == [200]
+
+    tick(1)
+    focus(1)
+    return_to_page(1)
+
+    before = key_graph_client_state(page)
+    page.locator("#view-board").click()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 0,
+    }
+
+
+def test_key_graph_view_states_follow_the_served_outcome(
+    open_page, monkeypatch, tmp_path
+):
+    """Every read state is text, errors drop the table, and bad HTTP bodies stay safe."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = graph_path(tmp_path)
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    body = page.locator("#key-graph")
+
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
+
+    def tick():
+        before = key_graph_client_state(page)
+        page.clock.fast_forward(POLL_INTERVAL_MS)
+        key_graph_wait_responses(
+            page,
+            before["catalog"] + 1,
+            before["checkouts"] + 1,
+            before["keyGraph"] + 1,
+        )
+
+    invalid = graph_document()
+    invalid["links"] = invalid.pop("edges")
+    write_graph(tmp_path, invalid)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "The file is invalid:" in shown
+    assert "edges is missing" in shown
+    assert "links" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    path.unlink()
+    path.mkdir()
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "The file is unreadable:" in shown
+    assert "not a regular file" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+    path.rmdir()
+
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("No deploy-key file")
+    shown = body.inner_text()
+    assert str(path) in shown
+    assert "Any tool can produce this file" in shown
+    assert "docs/deploy-key-graph-format.md" in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    unsupported = graph_document()
+    unsupported["graph"]["version"] = 2
+    write_graph(tmp_path, unsupported)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 2" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    huge_version = graph_document()
+    huge_version["graph"]["version"] = 9007199254740993
+    write_graph(tmp_path, huge_version)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 9007199254740993" in shown
+    assert "9007199254740992" not in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    def answer_without_version_text(route):
+        route.fulfill(
+            status=200,
+            body=json.dumps({
+                "state": "unsupported",
+                "path": str(path),
+                "version": 7,
+            }),
+            content_type="application/json",
+        )
+
+    page.route("**/api/key-graph", answer_without_version_text)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 7" in shown
+    assert str(path) in shown
+    page.unroute("**/api/key-graph")
+
+    empty = graph_document()
+    empty["edges"] = []
+    write_graph(tmp_path, empty)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("No deploy keys or secrets")
+    shown = body.inner_text()
+    collected = key_graph_local_date(empty["graph"]["collected_at"])
+    assert f"Collected {collected}" in shown
+    assert f"as of the collection of {collected}" in shown
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table").count() == 0
+
+    write_graph(tmp_path, graph_document())
+    tick()
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
+    assert body.locator("h2").count() == 0
+
+    ready_body = json.dumps(
+        {"state": "ready", "path": str(path), "graph": graph_document()}
+    )
+    replies = [
+        # A readable ready document under a failing status is still a failure.
+        {"status": 503, "body": ready_body, "content_type": "application/json"},
+        {"status": 500, "body": "server error", "content_type": "text/plain"},
+        {"status": 200, "body": "not json", "content_type": "text/html"},
+        {"abort": True},
+        {
+            "status": 200,
+            "body": json.dumps({
+                "state": "invalid",
+                "path": "<b>path</b>",
+                "reason": "<img src=x onerror=alert(1)>",
+            }),
+            "content_type": "application/json",
+        },
+    ]
+
+    def answer_reply(route):
+        reply = replies.pop(0)
+        if reply.get("abort"):
+            route.abort()
+            return
+        route.fulfill(
+            status=reply["status"],
+            body=reply["body"],
+            content_type=reply["content_type"],
+        )
+
+    page.route("**/api/key-graph", answer_reply)
+    for _ in range(4):
+        tick()
+        playwright.expect(body.locator("h2")).to_have_text(
+            "Nyx could not read the deploy-key state"
+        )
+        assert body.locator("table").count() == 0
+        assert body.locator(".key-graph-collected").count() == 0
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "<b>path</b>" in shown
+    assert "<img src=x onerror=alert(1)>" in shown
+    assert body.locator("b").count() == 0
+    assert body.locator("img").count() == 0
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    # The graph shown before the failures comes back unchanged and is redrawn.
+    page.unroute("**/api/key-graph")
+    tick()
+    assert body.locator("h2").count() == 0
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
+
+
+def test_key_graph_table_cells_and_in_place_refresh(open_page, monkeypatch, tmp_path):
+    """Every cell renders verbatim and an equal graph keeps the table in place."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    base = datetime.fromisoformat(
+        page.evaluate("new Date().toISOString()").replace("Z", "+00:00")
+    ).replace(microsecond=0)
+    base_text = base.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def stamp(offset):
+        return (base - offset).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    doc = graph_document()
+    doc["graph"]["collected_at"] = stamp(timedelta(minutes=5, seconds=30))
+    created_offsets = {
+        0: timedelta(minutes=5, seconds=30),
+        1: timedelta(minutes=7, seconds=30),
+        2: timedelta(hours=3, seconds=30),
+        3: timedelta(days=2, seconds=30),
+        4: timedelta(days=4, seconds=30),
+        6: timedelta(days=1, seconds=30),
+        7: timedelta(minutes=12, seconds=30),
+        8: timedelta(seconds=30),
+    }
+    last_offsets = {
+        0: timedelta(hours=2, seconds=30),
+        2: timedelta(days=1, seconds=30),
+        4: timedelta(minutes=8, seconds=30),
+        7: timedelta(days=7, seconds=30),
+    }
+    for index, edge in enumerate(doc["edges"]):
+        if edge["kind"] == "secret_only":
+            continue
+        edge["created_at"] = stamp(created_offsets[index])
+        offset = last_offsets.get(index)
+        edge["last_used"] = None if offset is None else stamp(offset)
+    write_graph(tmp_path, doc)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    table = page.locator("#key-graph table")
+    assert table.locator("thead th").all_inner_texts() == [
+        "Repository read", "Read by", "Key title", "Access", "Added",
+        "Last used (as of collection)", "Reader known from", "Secret in",
+    ]
+    rows = table.locator("tbody tr")
+    assert rows.count() == len(doc["edges"])
+
+    expected_rows = []
+    for edge in doc["edges"]:
+        if edge["kind"] == "secret_only":
+            expected_rows.append([
+                edge["source"], edge["target"],
+                f"Secret with no matching key {edge['key']}",
+                "—", "—", "—", "—", "—",
+            ])
+            continue
+        basis = {
+            "title+secret": "title and secret", "secret": "secret", None: "Unknown",
+        }[edge["reader_basis"]]
+        expected_rows.append([
+            edge["source"],
+            edge["target"],
+            edge["title"],
+            "Read only" if edge["read_only"] else "Read and write",
+            key_graph_moment_words(edge["created_at"], base_text),
+            "Never" if edge["last_used"] is None
+            else key_graph_moment_words(edge["last_used"], base_text),
+            basis,
+            ", ".join(edge["secret_stores"]) if edge["secret_stores"] else "—",
+        ])
+
+    def cell_texts(row):
+        return [
+            re.sub(r"\s+", " ", cell).strip() for cell in row.locator("td").all_inner_texts()
+        ]
+
+    actual_rows = [cell_texts(rows.nth(index)) for index in range(rows.count())]
+    assert actual_rows == expected_rows
+    assert actual_rows[1][5] == "Never"
+    assert actual_rows[2][6] == "Unknown"
+    assert actual_rows[-1][1] == "<b>x</b>"
+    assert table.locator("b, img").count() == 0
+    assert table.locator(".key-graph-secret-only").inner_text() == (
+        "Secret with no matching key"
+    )
+
+    page.evaluate("""() => {
+      const rows = document.querySelectorAll('#key-graph table tbody tr');
+      const row = rows[0];
+      const titleCell = row.querySelectorAll('td')[2];
+      row.dataset.marked = 'row';
+      titleCell.dataset.marked = 'title';
+      window.__keyGraphMarked = {row, title: titleCell};
+      const range = document.createRange();
+      range.selectNodeContents(titleCell);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      window.__keyGraphSelection = selection.toString();
+    }""")
+    assert page.evaluate("window.__keyGraphSelection") == doc["edges"][0]["title"]
+
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(60_000)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    assert page.locator("#key-graph .key-graph-collected .key-graph-age").inner_text() == (
+        "6 min"
+    )
+    rows = table.locator("tbody tr")
+    assert rows.nth(0).locator("td").nth(4).locator(".key-graph-age").inner_text() == (
+        "6 min"
+    )
+    assert rows.nth(4).locator("td").nth(5).locator(".key-graph-age").inner_text() == (
+        "9 min"
+    )
+    assert rows.nth(8).locator("td").nth(4).locator(".key-graph-age").inner_text() == (
+        "1 min"
+    )
+    marked = page.evaluate("""() => {
+      const row = document.querySelector('#key-graph [data-marked="row"]');
+      const title = document.querySelector('#key-graph [data-marked="title"]');
+      return {
+        rowSame: row === window.__keyGraphMarked.row,
+        titleSame: title === window.__keyGraphMarked.title,
+        rowConnected: window.__keyGraphMarked.row.isConnected,
+        titleConnected: window.__keyGraphMarked.title.isConnected,
+        selection: window.getSelection().toString(),
+      };
+    }""")
+    assert marked == {
+        "rowSame": True,
+        "titleSame": True,
+        "rowConnected": True,
+        "titleConnected": True,
+        "selection": doc["edges"][0]["title"],
+    }
+
+    selected_age = page.evaluate("""() => {
+      const age = document.querySelector('#key-graph .key-graph-collected .key-graph-age');
+      const range = document.createRange();
+      range.selectNodeContents(age);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      window.__keyGraphAge = {span: age, node: age.firstChild};
+      return {text: selection.toString(), nodeType: age.firstChild.nodeType};
+    }""")
+    assert selected_age == {"text": "6 min", "nodeType": 3}
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    age_state = page.evaluate("""() => ({
+      selected: window.getSelection().toString(),
+      sameSpan: window.__keyGraphAge.span ===
+        document.querySelector('#key-graph .key-graph-collected .key-graph-age'),
+      sameTextNode: window.__keyGraphAge.node === window.__keyGraphAge.span.firstChild,
+      ageText: window.__keyGraphAge.span.textContent,
+    })""")
+    assert age_state == {
+        "selected": "6 min",
+        "sameSpan": True,
+        "sameTextNode": True,
+        "ageText": "6 min",
+    }
+
+    changed = copy.deepcopy(doc)
+    changed["edges"][0]["title"] = "Changed example title"
+    write_graph(tmp_path, changed)
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    rows = table.locator("tbody tr")
+    assert rows.count() == len(doc["edges"])
+    assert rows.nth(0).locator("td").nth(2).inner_text() == "Changed example title"
+    assert page.evaluate("() => !window.__keyGraphMarked.row.isConnected")
+    assert page.evaluate("() => !window.__keyGraphMarked.title.isConnected")
+
+
+def key_graph_drawing_state(page):
+    """The rendered graph's nodes, connectors and legend-related markup."""
+    return page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const nodes = [...svg.querySelectorAll('g.key-graph-node-group')].map((group) => {
+        const rect = group.querySelector('rect.key-graph-node');
+        return {
+          id: group.dataset.keyGraphNode,
+          kind: group.dataset.keyGraphKind,
+          x: Number(rect.getAttribute('x')),
+          y: Number(rect.getAttribute('y')),
+          width: Number(rect.getAttribute('width')),
+          height: Number(rect.getAttribute('height')),
+          text: group.querySelector('text').textContent,
+          dash: getComputedStyle(rect).strokeDasharray,
+          stroke: getComputedStyle(rect).stroke,
+        };
+      });
+      const connectors = [...svg.querySelectorAll('g.key-graph-edge')].map((group) => {
+        const line = group.querySelector('.key-graph-edge-line');
+        const start = line.getPointAtLength(0);
+        const end = line.getPointAtLength(line.getTotalLength());
+        return {
+          source: group.dataset.keyGraphSource,
+          target: group.dataset.keyGraphTarget,
+          colour: group.dataset.keyGraphColour,
+          style: group.dataset.keyGraphStyle,
+          shape: group.dataset.keyGraphShape,
+          text: group.textContent,
+          marker: line.getAttribute('marker-end'),
+          start: [start.x, start.y],
+          end: [end.x, end.y],
+          stroke: getComputedStyle(line).stroke,
+          width: parseFloat(getComputedStyle(line).strokeWidth),
+          dash: getComputedStyle(line).strokeDasharray,
+          gapCount: group.querySelectorAll('.key-graph-edge-gap').length,
+          opacity: Number(getComputedStyle(group).opacity),
+          dim: group.classList.contains('dim'),
+        };
+      });
+      return {
+        nodes,
+        connectors,
+        ariaHidden: svg.getAttribute('aria-hidden'),
+        rectCount: svg.querySelectorAll('rect').length,
+        connectorTextCount: svg.querySelectorAll('g.key-graph-edge text').length,
+        markupCount: svg.querySelectorAll('b, img').length,
+      };
+    }""")
+
+
+def key_graph_marker_fills(page):
+    """Each arrow marker's computed fill."""
+    return page.evaluate("""() => Object.fromEntries(
+      [...document.querySelectorAll('#key-graph svg.key-graph-svg marker')].map(
+        (marker) => [marker.id, getComputedStyle(marker.querySelector('path')).fill]))""")
+
+
+def key_graph_point_on_box(point, node):
+    """Whether one SVG point lies on a node box's boundary."""
+    x, y = point
+    return max(
+        node["x"] - x, 0, x - (node["x"] + node["width"]),
+        node["y"] - y, 0, y - (node["y"] + node["height"]),
+    ) <= 0.5
+
+
+def key_graph_geometry_problems(page):
+    """Every way the drawing misplaces a box, label or connector.
+
+    A label must lie inside its box and every box inside the drawing.  A
+    connector, sampled every 2 px, must not enter any box's interior, and no
+    stretch of it longer than 20 px may lie within 3 px of another connector,
+    so a crossing passes while a shared run of line fails.
+    """
+    return page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const view = svg.viewBox.baseVal;
+      const boxes = [...svg.querySelectorAll('g.key-graph-node-group')].map((group) => {
+        const rect = group.querySelector('rect.key-graph-node');
+        return {
+          id: group.dataset.keyGraphNode,
+          x: rect.x.baseVal.value,
+          y: rect.y.baseVal.value,
+          width: rect.width.baseVal.value,
+          height: rect.height.baseVal.value,
+          label: group.querySelector('text').getBBox(),
+        };
+      });
+      const problems = [];
+      const within = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y &&
+        inner.x + inner.width <= outer.x + outer.width &&
+        inner.y + inner.height <= outer.y + outer.height;
+      boxes.forEach((box) => {
+        if (!within(box, {x: 0, y: 0, width: view.width, height: view.height})) {
+          problems.push(['box outside drawing', box.id]);
+        }
+        if (!within(box.label, box)) problems.push(['label outside box', box.id]);
+      });
+      const inside = (point, box) => point.x > box.x + 1 && point.x < box.x + box.width - 1 &&
+        point.y > box.y + 1 && point.y < box.y + box.height - 1;
+      const lines = [...svg.querySelectorAll('g.key-graph-edge')].map((group) => {
+        const path = group.querySelector('.key-graph-edge-line');
+        const length = path.getTotalLength();
+        const count = Math.max(2, Math.ceil(length / 2));
+        const points = [];
+        for (let index = 0; index <= count; index += 1) {
+          points.push(path.getPointAtLength((length * index) / count));
+        }
+        return {
+          pair: [group.dataset.keyGraphSource, group.dataset.keyGraphTarget],
+          points,
+          step: length / count,
+        };
+      });
+      lines.forEach((line) => {
+        if (line.points.some((point) =>
+            point.x < 0 || point.x > view.width || point.y < 0 || point.y > view.height)) {
+          problems.push(['connector outside drawing', line.pair]);
+        }
+        boxes.forEach((box) => {
+          if (line.points.some((point) => inside(point, box))) {
+            problems.push(['connector enters box', line.pair, box.id]);
+          }
+        });
+      });
+      lines.forEach((line) => lines.forEach((other) => {
+        if (other === line) return;
+        let run = 0;
+        let longest = 0;
+        line.points.forEach((point) => {
+          const near = other.points.some((candidate) =>
+            Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 3);
+          run = near ? run + 1 : 0;
+          longest = Math.max(longest, run);
+        });
+        if (longest * line.step > 20) {
+          problems.push(['connectors share a line', line.pair, other.pair]);
+        }
+      }));
+      return problems;
+    }""")
+
+
+def test_key_graph_drawing_columns_connectors_legend_and_hover(
+    open_page, monkeypatch, tmp_path
+):
+    """The fixture graph draws deterministically, keeps hovered dimming and survives reload.
+
+    Connectors stay out of boxes and off each other, and ids up to the text
+    limit are shown whole inside their boxes.
+    """
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    svg_locator = page.locator("#key-graph svg.key-graph-svg")
+    assert svg_locator.count() == 1
+    assert page.locator("script").evaluate_all(
+        "scripts => scripts.map(script => script.getAttribute('src'))"
+    ) == ["/static/theme.js", "/static/app.js"]
+
+    doc = graph_document()
+    chain_a = "example-repository-a"
+    chain_b = "example-repository-b"
+    chain_c = "example-repository-c"
+    cycle_x = "example-repository-x"
+    cycle_y = "example-repository-y"
+    unknown = "unknown-reader:7"
+    markup_id = "<b>x</b>"
+    expected_pairs = {
+        (chain_a, chain_b): ("warning", "double", "forward"),
+        (chain_b, chain_c): ("rail", "solid", "forward"),
+        (cycle_x, cycle_y): ("rail", "solid", "forward"),
+        (cycle_y, cycle_x): ("rail", "solid", "return"),
+        (chain_a, chain_c): ("muted", "dashed", "forward"),
+        (chain_a, chain_a): ("rail", "solid", "loop"),
+        (chain_c, unknown): ("rail", "solid", "forward"),
+        (chain_a, markup_id): ("rail", "solid", "forward"),
+    }
+    fixture_pairs = {(edge["source"], edge["target"]) for edge in doc["edges"]}
+    assert fixture_pairs == set(expected_pairs)
+
+    state = key_graph_drawing_state(page)
+    assert state["ariaHidden"] == "true"
+    assert state["connectorTextCount"] == 0
+    assert state["markupCount"] == 0
+    assert state["rectCount"] == len(doc["nodes"])
+    nodes = {node["id"]: node for node in state["nodes"]}
+    assert set(nodes) == {node["id"] for node in doc["nodes"]}
+    for node_id, node in nodes.items():
+        assert node["text"] == node_id
+    assert nodes[unknown]["kind"] == "unknown"
+    assert nodes[unknown]["dash"] != "none"
+    assert nodes[chain_a]["kind"] == "repository"
+    assert nodes[chain_a]["dash"] == "none"
+
+    x_values = sorted({node["x"] for node in nodes.values()})
+    assert x_values.index(nodes[chain_a]["x"]) == 0
+    assert x_values.index(nodes[chain_b]["x"]) == 1
+    assert x_values.index(nodes[chain_c]["x"]) == 2
+    assert x_values.index(nodes[unknown]["x"]) == 3
+    columns = {}
+    for node in nodes.values():
+        columns.setdefault(node["x"], []).append((node["y"], node["id"]))
+    for entries in columns.values():
+        ids = [node_id for _, node_id in sorted(entries)]
+        assert ids == sorted(ids)
+
+    connectors = state["connectors"]
+    assert len(connectors) == len(expected_pairs)
+    by_pair = {}
+    for connector in connectors:
+        pair = (connector["source"], connector["target"])
+        assert pair not in by_pair
+        by_pair[pair] = connector
+    assert set(by_pair) == set(expected_pairs)
+    solid_width = by_pair[(chain_b, chain_c)]["width"]
+    for pair, (colour, style, shape) in expected_pairs.items():
+        connector = by_pair[pair]
+        assert connector["colour"] == colour
+        assert connector["style"] == style
+        assert connector["shape"] == shape
+        assert connector["text"] == ""
+        assert connector["marker"] == f"url(#key-graph-arrow-{colour})"
+        assert key_graph_point_on_box(connector["start"], nodes[pair[0]])
+        assert key_graph_point_on_box(connector["end"], nodes[pair[1]])
+        if style == "double":
+            assert connector["gapCount"] == 1
+            assert connector["dash"] == "none"
+            assert connector["width"] > solid_width
+        elif style == "solid":
+            assert connector["gapCount"] == 0
+            assert connector["dash"] == "none"
+            assert connector["width"] == solid_width
+        else:
+            assert connector["gapCount"] == 0
+            assert connector["dash"] != "none"
+
+    assert key_graph_geometry_problems(page) == []
+
+    legend = page.locator("#key-graph .key-graph-legend")
+    assert legend.locator("h3").all_inner_texts() == [
+        "Colour: access", "Line style: keys", "Boxes", "Arrows",
+    ]
+    assert legend.locator(".key-graph-legend-entry").all_inner_texts() == [
+        "Read only", "Read and write", "Secret with no key",
+        "Solid: one key", "Double: two or more", "Dashed: no key",
+        "Repository", "Not identified",
+    ]
+    assert legend.locator("p").inner_text() == (
+        "Point from the repository that is read to the one that reads it."
+    )
+    assert legend.locator("svg.key-graph-legend-swatch").evaluate_all(
+        "swatches => swatches.map(swatch => swatch.getAttribute('aria-hidden'))"
+    ) == ["true"] * 8
+    svg_box = svg_locator.bounding_box()
+    legend_box = legend.bounding_box()
+    assert legend_box["x"] >= svg_box["x"] + svg_box["width"]
+
+    theme_colours = {
+        "dark": {
+            "rail": "rgb(87, 153, 214)",
+            "warning": "rgb(255, 209, 140)",
+            "muted": "rgb(185, 200, 216)",
+        },
+        "light": {
+            "rail": "rgb(50, 123, 184)",
+            "warning": "rgb(130, 80, 0)",
+            "muted": "rgb(72, 84, 101)",
+        },
+    }
+    for theme, colours in theme_colours.items():
+        page.get_by_label("Theme", exact=True).select_option(theme)
+        themed = key_graph_drawing_state(page)
+        themed_nodes = {node["id"]: node for node in themed["nodes"]}
+        for connector in themed["connectors"]:
+            assert connector["stroke"] == colours[connector["colour"]]
+        assert key_graph_marker_fills(page) == {
+            name: colours[colour] for name, colour in (
+                ("key-graph-arrow-rail", "rail"),
+                ("key-graph-arrow-warning", "warning"),
+                ("key-graph-arrow-muted", "muted"),
+            )
+        }
+        assert themed_nodes[chain_a]["stroke"] == colours["rail"]
+        assert themed_nodes[unknown]["stroke"] == colours["muted"]
+
+    svg_markup = svg_locator.evaluate("svg => svg.outerHTML")
+    page.evaluate("""() => {
+      window.__keyGraphSvg = document.querySelector('#key-graph svg.key-graph-svg');
+      window.__keyGraphRow = document.querySelectorAll('#key-graph table tbody tr')[0];
+    }""")
+    hovered_row = page.locator("#key-graph table tbody tr").first
+    assert hovered_row.get_attribute("data-key-graph-source") == chain_a
+    assert hovered_row.get_attribute("data-key-graph-target") == chain_b
+    hovered_row.hover()
+    hovered = key_graph_drawing_state(page)
+    for connector in hovered["connectors"]:
+        same_pair = (connector["source"], connector["target"]) == (chain_a, chain_b)
+        assert connector["dim"] is not same_pair
+        assert (connector["opacity"] == 1) is same_pair
+        if not same_pair:
+            assert connector["opacity"] < 1
+
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    kept = page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const row = document.querySelectorAll('#key-graph table tbody tr')[0];
+      return {
+        svgSame: svg === window.__keyGraphSvg,
+        svgConnected: window.__keyGraphSvg.isConnected,
+        rowSame: row === window.__keyGraphRow,
+        dimmed: [...document.querySelectorAll('#key-graph g.key-graph-edge.dim')].map(
+          group => [group.dataset.keyGraphSource, group.dataset.keyGraphTarget]),
+      };
+    }""")
+    assert kept["svgSame"] is True
+    assert kept["svgConnected"] is True
+    assert kept["rowSame"] is True
+    assert {tuple(pair) for pair in kept["dimmed"]} == (
+        set(expected_pairs) - {(chain_a, chain_b)}
+    )
+
+    page.mouse.move(0, 0)
+    page.reload()
+    key_graph_wait_responses(page, 1, 1, 1)
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    reloaded = page.locator("#key-graph svg.key-graph-svg")
+    assert reloaded.evaluate("svg => svg.outerHTML") == svg_markup
+
+    long_doc = graph_document()
+    library = "example-organisation/example-shared-library-0"
+    unbroken = "examplerepository" * 12
+    longest = "example-organisation/"
+    while len(longest) < models.MAX_TEXT_UNITS:
+        longest += f"example-part-{len(longest)}/"
+    longest = longest[:models.MAX_TEXT_UNITS]
+    long_doc["nodes"] = [
+        {"id": node_id, "kind": "repository"}
+        for node_id in (library, unbroken, longest)
+    ]
+    template = long_doc["edges"][0]
+    long_doc["edges"] = [
+        {**template, "source": source, "target": target, "key": f"example-key-{index}"}
+        for index, (source, target) in enumerate(
+            [(library, longest), (longest, unbroken), (library, unbroken),
+             (unbroken, library)]
+        )
+    ]
+    write_graph(tmp_path, long_doc)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(page, 2, 2, 2)
+    playwright.expect(
+        page.locator("#key-graph g.key-graph-node-group")
+    ).to_have_count(3)
+    long_state = key_graph_drawing_state(page)
+    assert {node["id"]: node["text"] for node in long_state["nodes"]} == {
+        node_id: node_id for node_id in (library, unbroken, longest)
+    }
+    assert key_graph_geometry_problems(page) == []

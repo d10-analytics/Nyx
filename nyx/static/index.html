@@ -82,6 +82,7 @@
           <div class="view-switch" role="group" aria-label="View">
             <button id="view-board" type="button" aria-pressed="true">Board</button>
             <button id="view-checkouts" type="button" aria-pressed="false">Repositories</button>
+            <button id="view-keys" type="button" aria-pressed="false">Deploy keys</button>
           </div>
           <label for="theme">Theme</label>
           <select id="theme">
@@ -105,6 +106,10 @@
         <p id="checkouts-status-line" class="checkouts-status-line"></p>
       </div>
       <div id="checkouts-body"></div>
+    </main>
+    <main id="key-graph" aria-labelledby="key-graph-heading" hidden>
+      <h1 id="key-graph-heading">Deploy keys</h1>
+      <div id="key-graph-body"></div>
     </main>
     <p id="refresh-status" class="visually-hidden" role="status" aria-atomic="true"></p>
     <p id="copy-status" role="status" aria-live="polite"></p>

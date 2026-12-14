@@ -7,6 +7,8 @@ methods on every request.  A standalone catalog server therefore hides every
 checkout path, and every checkout failure leaves the server as one safe
 category.  A checkout settings save refuses a malformed folder list as its own
 ``invalid_checkout_folders`` category carrying one problem per submitted index.
+The deploy-key graph route is served by either server and reads the local file
+again on every request.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 from socketserver import TCPServer
 from typing import Any, Protocol
 
+from .key_graph import read_key_graph
 from .models import Catalog, ProtocolError, parse_catalog
 from .state import CompletedStageError, ConfigurationError, StageOrderError, StateError
 
@@ -462,6 +465,18 @@ def _handler_for(
                 return
             self._send(HTTPStatus.OK, _json_bytes(envelope), "application/json")
 
+        def _key_graph_route(self) -> None:
+            if self.command not in {"GET", "HEAD"}:
+                self._send(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    b"Method not allowed\n",
+                    "text/plain; charset=utf-8",
+                )
+                return
+            self._send(
+                HTTPStatus.OK, _json_bytes(read_key_graph()), "application/json"
+            )
+
         def _dispatch(self) -> None:
             if not self._host_allowed():
                 self._send(HTTPStatus.NOT_FOUND, b"Not found\n", "text/plain; charset=utf-8")
@@ -498,6 +513,9 @@ def _handler_for(
                 return
             if self.path == "/api/checkouts":
                 self._checkouts_route()
+                return
+            if self.path == "/api/key-graph":
+                self._key_graph_route()
                 return
             if self.command not in {"GET", "HEAD"}:
                 self._send(

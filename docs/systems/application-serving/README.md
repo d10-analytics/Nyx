@@ -22,6 +22,12 @@ README is narrative only.
   `ApplicationRuntime`: `GET` and `HEAD /api/checkouts` answer with its
   `get_checkouts()` envelope, `{"checkouts": <document>, "remote_checks": ...}`.
   The standalone catalog server offers no checkout route.
+- Both the standalone catalog server and the application server answer `GET`
+  and `HEAD /api/key-graph`. The answer is status 200, `application/json`,
+  `Cache-Control: no-store`, and the security headers, with the read outcome
+  of the local deploy-key graph file as its body. `HEAD` returns the same
+  headers and no body. Each request reads the file again. No request reaches
+  the catalog provider or a settings provider. Any other method answers 405.
 - Both hosts read and save the active workspace's checkout folder settings
   through `ApplicationRuntime`: `GET`/`HEAD /api/checkout-settings` answers
   exactly `{folders, github_lookup, revision}` from the captured configuration,
@@ -64,8 +70,8 @@ README is narrative only.
 
 ## Collaborators
 
-- Depends on `account-state`, `protocols`, `catalog`, `checkouts`, and
-  `lifecycle-control` (the claim primitive).
+- Depends on `account-state`, `protocols`, `catalog`, `checkouts`,
+  `key-graph`, and `lifecycle-control` (the claim primitive).
 - Used by `lifecycle-control` and `desktop`. Serves `board-web`.
 - Byte bound: see [catalog invariants](../catalog/README.md#cross-system-invariants);
   configuration writes: see
