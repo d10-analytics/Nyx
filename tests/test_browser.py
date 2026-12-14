@@ -5631,9 +5631,9 @@ CHECKOUTS_FAILURE_CODES = [
 ]
 
 
-def _package_spec(root, stage, name, package_id, fields):
-    """Write one fictional package document under ``<root>/Repo/<stage>/<name>``."""
-    folder = root / "Repo" / stage / name
+def _package_spec(root, stage, name, package_id, fields, *, project="Repo"):
+    """Write one fictional package document under ``<root>/<project>/<stage>/<name>``."""
+    folder = root / project / stage / name
     folder.mkdir(parents=True)
     lines = [f"# {name.title()}", f"Package ID: {package_id}", "Status: approved", *fields]
     (folder / "spec.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -15025,5 +15025,254 @@ def signal_quiet_serves_a_finished_work_item_with_code_status(document):
         "checked_out_elsewhere": []}
 
 
+def test_board_marks_clean_synced_projects_and_follows_each_scan(
+    open_page, tmp_path, monkeypatch
+):
+    """A column heading is marked only while its project's every clone is clean and synced."""
+    home = tmp_path / "home"
+    home.mkdir()
+    isolate_git(monkeypatch, home)
+    (home / ".nyx").mkdir(mode=0o700)
+    folder = tmp_path / "checkouts"
+    folder.mkdir()
+    served = tmp_path / "served"
+    served.mkdir()
+    remote = make_remote(served)
+    clone(remote.as_uri(), folder / "Fictional")
+    second = clone(remote.as_uri(), folder / "Fictional Clone 2")
+    loner = folder / "Loner"
+    git(folder, "init", "-q", "-b", "trunk", str(loner))
+    commit_file(loner, "file.txt", "one\n")
+    notes = folder / "Notes"
+    (notes / ".git" / "info").mkdir(parents=True)
+    spec_root = tmp_path / "specification-root"
+    for project, name, package_id, fields in (
+        ("Fictional", "first", STEP_ONE, []),
+        ("Fictional", "second", STEP_TWO,
+         [f"Completion Prerequisite: {STEP_ONE}", f"Target repo: {second}"]),
+        ("Loner", "solo", GATE, []),
+        ("Plain", "flat", LOOSE, []),
+    ):
+        _package_spec(spec_root, "Drafts", name, package_id, fields, project=project)
 
+    def collect():
+        """One real collection with the remote checked."""
+        return json.loads(collect_checkouts(
+            [str(folder)],
+            deadline_ns=time.monotonic_ns() + 60_000_000_000,
+            remote_checks=True,
+            package_scan=PackageScan(spec_root, ()),
+            configuration_revision=CHECKOUTS_REVISION,
+        ))
 
+    def clones_of(document):
+        return {
+            Path(item["path"]).name: (group, item)
+            for group in document["repositories"] for item in group["clones"]
+        }
+
+    away = served / "remote.away"
+    remote.rename(away)
+    failed = collect()
+    away.rename(remote)
+    baseline = collect()
+    scans = {}
+    git(second, "branch", "extra")
+    scans["extra branch"] = collect()
+    git(second, "branch", "-q", "-D", "extra")
+    linked = tmp_path / "linked"
+    git(second, "worktree", "add", "-q", "--detach", str(linked))
+    scans["linked worktree"] = collect()
+    git(second, "worktree", "remove", str(linked))
+    git(second, "checkout", "-q", "-b", "other")
+    scans["HEAD on another branch"] = collect()
+    git(second, "checkout", "-q", "trunk")
+    git(second, "branch", "-q", "-D", "other")
+    git(second, "checkout", "-q", "--detach")
+    scans["detached HEAD"] = collect()
+    git(second, "checkout", "-q", "trunk")
+    remote.rename(away)
+    scans["recorded check"] = collect()
+    away.rename(remote)
+    for document, status in (
+        (failed, "failed"), (baseline, "live"), (scans["recorded check"], "recorded"),
+    ):
+        assert clones_of(document)["Fictional"][0]["remote"]["check"]["status"] == status
+    scans["failed check"] = failed
+    assert {"code": "not_a_repository", "path": str(notes)} in baseline["diagnostics"]
+    assert [
+        clones_of(baseline)[name][1]["availability"]["state"]
+        for name in ("Fictional", "Fictional Clone 2")
+    ] == ["free", "assigned"]
+
+    def variant(name, change):
+        """The baseline with one clone's facts changed."""
+        return checkout_variant(baseline, lambda document: change(clones_of(document)[name][1]))
+
+    def main_worktree(name, **facts):
+        return variant(name, lambda item: item["worktrees"][0].update(facts))
+
+    def unreadable(item):
+        item.update({key: None for key in item if key not in ("path", "status")})
+        item["status"] = "failed"
+
+    def with_diagnostic(document, code):
+        document["diagnostics"] = sorted(
+            document["diagnostics"] + [{"code": code, "path": None}],
+            key=models.diagnostic_sort_key,
+        )
+
+    def fictional_group(document):
+        return clones_of(document)["Fictional"][0]
+
+    for kind in ("staged", "unstaged", "untracked", "conflicted"):
+        changes = dict(clones_of(baseline)["Fictional Clone 2"][1]["worktrees"][0]["changes"])
+        changes[kind] = 1
+        scans[kind] = main_worktree("Fictional Clone 2", changes=changes)
+    scans["operation"] = main_worktree("Fictional Clone 2", operations=["merge"])
+    scans["index lock"] = main_worktree("Fictional Clone 2", index_lock=True)
+    scans["stash"] = variant("Fictional Clone 2", lambda item: item.update(stash_count=1))
+    scans["stash in the named clone"] = variant(
+        "Fictional", lambda item: item.update(stash_count=1))
+    def bare(item):
+        item.update(bare=True, worktrees=[])
+        for branch in item["branches"]:
+            branch["checked_out_in"] = []
+
+    scans["bare"] = variant("Fictional Clone 2", bare)
+    scans["unreadable clone"] = variant("Fictional Clone 2", unreadable)
+    scans["unreadable worktree"] = main_worktree(
+        "Fictional Clone 2", status="failed", head=None, changes=None,
+        operations=None, index_lock=None, verdict=None,
+    )
+    scans["no default branch"] = checkout_variant(
+        baseline,
+        lambda document: fictional_group(document)["default_branch"].update(name=None),
+    )
+    scans["local default name"] = variant(
+        "Fictional Clone 2", lambda item: item["local_default"].update(name="other"))
+    scans["local default commit"] = variant(
+        "Fictional Clone 2", lambda item: item["local_default"].update(sha="1" * 40))
+    scans["configuration mismatch"] = checkout_variant(
+        baseline,
+        lambda document: document.update(configuration_revision=CHECKOUTS_REVISION_MOVED),
+    )
+    scans["unreadable local-only clone"] = variant("Loner", unreadable)
+    scans["folder status"] = checkout_variant(
+        baseline, lambda document: document["folders"][0].update(status="unreadable"))
+    unrepresentable = checkout_variant(
+        baseline, lambda document: with_diagnostic(document, "unrepresentable_path"))
+
+    catalog = json.loads(scan_catalog(
+        spec_root, completed_stage_names=[], configuration_revision=CHECKOUTS_REVISION,
+    ))
+    client = StaticClient(catalog)
+    double = BrowserCheckouts(baseline)
+    page = open_page(
+        client,
+        settings=BrowserSettings(revision=CHECKOUTS_REVISION),
+        checkouts=double,
+        fake_clock=True,
+    )
+    headings = page.locator(".column-head")
+    marked = ["Fictional ✦", "Loner", "Plain"]
+    unmarked = ["Fictional", "Loner", "Plain"]
+
+    def expect_headings(names):
+        playwright.expect(headings).to_have_text(names)
+        assert headings.all_text_contents() == names
+
+    def expect_label(document):
+        label = "Repository clean and synced as of " + checkouts_local_time(
+            document["observed_at"], seconds=False)
+        marker = page.get_by_role("img", name=label, exact=True)
+        playwright.expect(marker).to_have_attribute("title", label)
+
+    def serve(document):
+        double.serve(checkouts_envelope(document))
+        fire_checkouts_poll(page)
+
+    def cards():
+        return page.locator(".card").evaluate_all(
+            "cards => cards.map(card =>"
+            " [card.querySelector('.card-facts').innerHTML, card.dataset.search])"
+        )
+
+    def searches():
+        return [search for _, search in cards()]
+
+    expect_headings(marked)
+    expect_label(baseline)
+    heading = page.query_selector(".column-head")
+
+    def assert_heading_kept():
+        assert heading.evaluate(
+            "node => node.isConnected && node === document.querySelector('.column-head')")
+
+    # A marker-only change leaves the cards alone and still redraws the rails.
+    facts = cards()
+    rails = page.query_selector(".rail-layer")
+    serve(unrepresentable)
+    expect_headings(unmarked)
+    assert cards() == facts
+    assert not rails.evaluate("layer => layer.isConnected")
+    assert page.locator(".rail-layer").count() == 1
+    assert_heading_kept()
+    fire_checkouts_poll(page)
+    expect_headings(marked)
+
+    for case, document in scans.items():
+        with_marker = searches()
+        serve(document)
+        expect_headings(unmarked)
+        assert page.locator(".checkouts-issue-summary").count() == 0, case
+        assert_heading_kept()
+        if case in ("unreadable local-only clone", "folder status"):
+            assert page.locator(".clean-marker").count() == 0, case
+        fire_checkouts_poll(page)
+        expect_headings(marked)
+        assert searches() == with_marker, case
+
+    double.fail("checkouts_failed")
+    fire_checkouts_poll(page)
+    expect_headings(unmarked)
+    assert_heading_kept()
+    fire_checkouts_poll(page)
+    expect_headings(marked)
+
+    later = checkout_variant(
+        baseline, lambda document: document.update(observed_at="2031-05-06T07:08:09Z"))
+    serve(later)
+    expect_label(later)
+    assert_heading_kept()
+
+    def cache_diagnostic(document):
+        document["observed_at"] = "2031-05-06T09:10:11Z"
+        with_diagnostic(document, "checkout_cache_unreadable")
+
+    cached = checkout_variant(baseline, cache_diagnostic)
+    serve(cached)
+    expect_label(cached)
+    expect_headings(marked)
+
+    # The marker stays on the board's headings.
+    page.locator(".card").first.click()
+    show_checkouts_view(page)
+    assert page.locator(".clean-marker").count() == 1
+    assert page.locator(".column-head > .clean-marker").count() == 1
+    assert "✦" not in page.locator("#checkouts").inner_text()
+    page.locator("#view-board").click()
+
+    # A local re-render draws the marker itself, at both heading sites.
+    calls = double.calls
+    page.get_by_label("Hide terminal rows", exact=True).uncheck()
+    expect_headings(marked)
+    assert double.calls == calls
+    empty = copy.deepcopy(catalog)
+    empty["inventory"]["stages"] = []
+    empty["entries"] = []
+    client.payload = _reseal(empty)
+    fire_checkouts_poll(page)
+    page.get_by_label("Hide empty rows and columns", exact=True).uncheck()
+    playwright.expect(page.locator(".no-eligible-stages")).to_be_visible()
+    expect_headings(marked)

@@ -1383,6 +1383,25 @@ A card with no outstanding prerequisite turns teal and says "No outstanding
 prerequisite." as its start text for a screen reader. Neither signal depends on
 what the board displays or on what the search hides.
 
+A column heading ends in `✦` when the project's repository is clean and synced;
+hover it to read "Repository clean and synced as of" and the local time of the
+checkout scan it comes from. The project's repository is found by folder name:
+every served repository with a checkout folder named exactly like the project,
+with all of its clones, including those under other names. Each clone must have
+no uncommitted or untracked files, no operation in progress, no index lock, no
+stash and no linked worktree, hold no local branch but the default, be on it,
+and have it at the commit a live check of `origin` just reported.
+
+The marker is the only one, so its absence is not a verdict. A column can lack it
+because something is left to clean up or sync; a sibling clone holds work; no
+checkout folder is named like the project; the repository has no `origin`, or
+its remote check failed or was answered from a saved check; no scan is ready yet,
+or the served one was made under another configuration; or something is unknown
+board-wide, which removes every marker: a configured checkout folder that cannot
+be read, a checkout path Nyx cannot represent, or an unreadable clone with no
+remote. The marker appears on the board only, not in **Repositories**, the work
+item panel or `nyx checkouts`.
+
 Right-click a card to copy the full directory path of its work item. Nyx shows
 a brief confirmation beside the card when the copy succeeds.
 
