@@ -96,7 +96,8 @@ def _check_timestamp(value: Any, place: str) -> str:
 def _parse_payload(payload: bytes) -> Any:
     try:
         return load_strict_json(payload, "key graph")
-    except ProtocolError as error:
+    except (ProtocolError, ValueError) as error:
+        # A number past the interpreter's digit limit raises ValueError.
         message = str(error)
         if not message.startswith("key graph "):
             message = f"key graph: {message}"
