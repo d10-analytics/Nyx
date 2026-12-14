@@ -15977,10 +15977,91 @@ def key_graph_point_on_box(point, node):
     ) <= 0.5
 
 
+def key_graph_geometry_problems(page):
+    """Every way the drawing misplaces a box, label or connector.
+
+    A label must lie inside its box and every box inside the drawing.  A
+    connector, sampled every 2 px, must not enter any box's interior, and no
+    stretch of it longer than 20 px may lie within 3 px of another connector,
+    so a crossing passes while a shared run of line fails.
+    """
+    return page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const view = svg.viewBox.baseVal;
+      const boxes = [...svg.querySelectorAll('g.key-graph-node-group')].map((group) => {
+        const rect = group.querySelector('rect.key-graph-node');
+        return {
+          id: group.dataset.keyGraphNode,
+          x: rect.x.baseVal.value,
+          y: rect.y.baseVal.value,
+          width: rect.width.baseVal.value,
+          height: rect.height.baseVal.value,
+          label: group.querySelector('text').getBBox(),
+        };
+      });
+      const problems = [];
+      const within = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y &&
+        inner.x + inner.width <= outer.x + outer.width &&
+        inner.y + inner.height <= outer.y + outer.height;
+      boxes.forEach((box) => {
+        if (!within(box, {x: 0, y: 0, width: view.width, height: view.height})) {
+          problems.push(['box outside drawing', box.id]);
+        }
+        if (!within(box.label, box)) problems.push(['label outside box', box.id]);
+      });
+      const inside = (point, box) => point.x > box.x + 1 && point.x < box.x + box.width - 1 &&
+        point.y > box.y + 1 && point.y < box.y + box.height - 1;
+      const lines = [...svg.querySelectorAll('g.key-graph-edge')].map((group) => {
+        const path = group.querySelector('.key-graph-edge-line');
+        const length = path.getTotalLength();
+        const count = Math.max(2, Math.ceil(length / 2));
+        const points = [];
+        for (let index = 0; index <= count; index += 1) {
+          points.push(path.getPointAtLength((length * index) / count));
+        }
+        return {
+          pair: [group.dataset.keyGraphSource, group.dataset.keyGraphTarget],
+          points,
+          step: length / count,
+        };
+      });
+      lines.forEach((line) => {
+        if (line.points.some((point) =>
+            point.x < 0 || point.x > view.width || point.y < 0 || point.y > view.height)) {
+          problems.push(['connector outside drawing', line.pair]);
+        }
+        boxes.forEach((box) => {
+          if (line.points.some((point) => inside(point, box))) {
+            problems.push(['connector enters box', line.pair, box.id]);
+          }
+        });
+      });
+      lines.forEach((line) => lines.forEach((other) => {
+        if (other === line) return;
+        let run = 0;
+        let longest = 0;
+        line.points.forEach((point) => {
+          const near = other.points.some((candidate) =>
+            Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 3);
+          run = near ? run + 1 : 0;
+          longest = Math.max(longest, run);
+        });
+        if (longest * line.step > 20) {
+          problems.push(['connectors share a line', line.pair, other.pair]);
+        }
+      }));
+      return problems;
+    }""")
+
+
 def test_key_graph_drawing_columns_connectors_legend_and_hover(
     open_page, monkeypatch, tmp_path
 ):
-    """The fixture graph draws deterministically, keeps hovered dimming and survives reload."""
+    """The fixture graph draws deterministically, keeps hovered dimming and survives reload.
+
+    Connectors stay out of boxes and off each other, and ids up to the text
+    limit are shown whole inside their boxes.
+    """
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     write_graph(tmp_path, graph_document())
     page = open_page(
@@ -16074,6 +16155,8 @@ def test_key_graph_drawing_columns_connectors_legend_and_hover(
         else:
             assert connector["gapCount"] == 0
             assert connector["dash"] != "none"
+
+    assert key_graph_geometry_problems(page) == []
 
     legend = page.locator("#key-graph .key-graph-legend")
     assert legend.locator("h3").all_inner_texts() == [
@@ -16171,3 +16254,34 @@ def test_key_graph_drawing_columns_connectors_legend_and_hover(
     playwright.expect(page.locator("#key-graph")).to_be_visible()
     reloaded = page.locator("#key-graph svg.key-graph-svg")
     assert reloaded.evaluate("svg => svg.outerHTML") == svg_markup
+
+    long_doc = graph_document()
+    library = "example-organisation/example-shared-library-0"
+    unbroken = "examplerepository" * 12
+    longest = "example-organisation/"
+    while len(longest) < models.MAX_TEXT_UNITS:
+        longest += f"example-part-{len(longest)}/"
+    longest = longest[:models.MAX_TEXT_UNITS]
+    long_doc["nodes"] = [
+        {"id": node_id, "kind": "repository"}
+        for node_id in (library, unbroken, longest)
+    ]
+    template = long_doc["edges"][0]
+    long_doc["edges"] = [
+        {**template, "source": source, "target": target, "key": f"example-key-{index}"}
+        for index, (source, target) in enumerate(
+            [(library, longest), (longest, unbroken), (library, unbroken),
+             (unbroken, library)]
+        )
+    ]
+    write_graph(tmp_path, long_doc)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(page, 2, 2, 2)
+    playwright.expect(
+        page.locator("#key-graph g.key-graph-node-group")
+    ).to_have_count(3)
+    long_state = key_graph_drawing_state(page)
+    assert {node["id"]: node["text"] for node in long_state["nodes"]} == {
+        node_id: node_id for node_id in (library, unbroken, longest)
+    }
+    assert key_graph_geometry_problems(page) == []
