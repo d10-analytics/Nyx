@@ -15908,3 +15908,266 @@ def test_key_graph_table_cells_and_in_place_refresh(open_page, monkeypatch, tmp_
     assert rows.nth(0).locator("td").nth(2).inner_text() == "Changed example title"
     assert page.evaluate("() => !window.__keyGraphMarked.row.isConnected")
     assert page.evaluate("() => !window.__keyGraphMarked.title.isConnected")
+
+
+def key_graph_drawing_state(page):
+    """The rendered graph's nodes, connectors and legend-related markup."""
+    return page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const nodes = [...svg.querySelectorAll('g.key-graph-node-group')].map((group) => {
+        const rect = group.querySelector('rect.key-graph-node');
+        return {
+          id: group.dataset.keyGraphNode,
+          kind: group.dataset.keyGraphKind,
+          x: Number(rect.getAttribute('x')),
+          y: Number(rect.getAttribute('y')),
+          width: Number(rect.getAttribute('width')),
+          height: Number(rect.getAttribute('height')),
+          text: group.querySelector('text').textContent,
+          dash: getComputedStyle(rect).strokeDasharray,
+          stroke: getComputedStyle(rect).stroke,
+        };
+      });
+      const connectors = [...svg.querySelectorAll('g.key-graph-edge')].map((group) => {
+        const line = group.querySelector('.key-graph-edge-line');
+        const start = line.getPointAtLength(0);
+        const end = line.getPointAtLength(line.getTotalLength());
+        return {
+          source: group.dataset.keyGraphSource,
+          target: group.dataset.keyGraphTarget,
+          colour: group.dataset.keyGraphColour,
+          style: group.dataset.keyGraphStyle,
+          shape: group.dataset.keyGraphShape,
+          text: group.textContent,
+          marker: line.getAttribute('marker-end'),
+          start: [start.x, start.y],
+          end: [end.x, end.y],
+          stroke: getComputedStyle(line).stroke,
+          width: parseFloat(getComputedStyle(line).strokeWidth),
+          dash: getComputedStyle(line).strokeDasharray,
+          gapCount: group.querySelectorAll('.key-graph-edge-gap').length,
+          opacity: Number(getComputedStyle(group).opacity),
+          dim: group.classList.contains('dim'),
+        };
+      });
+      return {
+        nodes,
+        connectors,
+        ariaHidden: svg.getAttribute('aria-hidden'),
+        rectCount: svg.querySelectorAll('rect').length,
+        connectorTextCount: svg.querySelectorAll('g.key-graph-edge text').length,
+        markupCount: svg.querySelectorAll('b, img').length,
+      };
+    }""")
+
+
+def key_graph_marker_fills(page):
+    """Each arrow marker's computed fill."""
+    return page.evaluate("""() => Object.fromEntries(
+      [...document.querySelectorAll('#key-graph svg.key-graph-svg marker')].map(
+        (marker) => [marker.id, getComputedStyle(marker.querySelector('path')).fill]))""")
+
+
+def key_graph_point_on_box(point, node):
+    """Whether one SVG point lies on a node box's boundary."""
+    x, y = point
+    return max(
+        node["x"] - x, 0, x - (node["x"] + node["width"]),
+        node["y"] - y, 0, y - (node["y"] + node["height"]),
+    ) <= 0.5
+
+
+def test_key_graph_drawing_columns_connectors_legend_and_hover(
+    open_page, monkeypatch, tmp_path
+):
+    """The T01 graph draws deterministically, keeps hovered dimming and survives reload."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    svg_locator = page.locator("#key-graph svg.key-graph-svg")
+    assert svg_locator.count() == 1
+    assert page.locator("script").evaluate_all(
+        "scripts => scripts.map(script => script.getAttribute('src'))"
+    ) == ["/static/theme.js", "/static/app.js"]
+
+    doc = graph_document()
+    chain_a = "example-repository-a"
+    chain_b = "example-repository-b"
+    chain_c = "example-repository-c"
+    cycle_x = "example-repository-x"
+    cycle_y = "example-repository-y"
+    unknown = "unknown-reader:7"
+    markup_id = "<b>x</b>"
+    expected_pairs = {
+        (chain_a, chain_b): ("warning", "double", "forward"),
+        (chain_b, chain_c): ("rail", "solid", "forward"),
+        (cycle_x, cycle_y): ("rail", "solid", "forward"),
+        (cycle_y, cycle_x): ("rail", "solid", "return"),
+        (chain_a, chain_c): ("muted", "dashed", "forward"),
+        (chain_a, chain_a): ("rail", "solid", "loop"),
+        (chain_c, unknown): ("rail", "solid", "forward"),
+        (chain_a, markup_id): ("rail", "solid", "forward"),
+    }
+    fixture_pairs = {(edge["source"], edge["target"]) for edge in doc["edges"]}
+    assert fixture_pairs == set(expected_pairs)
+
+    state = key_graph_drawing_state(page)
+    assert state["ariaHidden"] == "true"
+    assert state["connectorTextCount"] == 0
+    assert state["markupCount"] == 0
+    assert state["rectCount"] == len(doc["nodes"])
+    nodes = {node["id"]: node for node in state["nodes"]}
+    assert set(nodes) == {node["id"] for node in doc["nodes"]}
+    for node_id, node in nodes.items():
+        assert node["text"] == node_id
+    assert nodes[unknown]["kind"] == "unknown"
+    assert nodes[unknown]["dash"] != "none"
+    assert nodes[chain_a]["kind"] == "repository"
+    assert nodes[chain_a]["dash"] == "none"
+
+    x_values = sorted({node["x"] for node in nodes.values()})
+    assert x_values.index(nodes[chain_a]["x"]) == 0
+    assert x_values.index(nodes[chain_b]["x"]) == 1
+    assert x_values.index(nodes[chain_c]["x"]) == 2
+    assert x_values.index(nodes[unknown]["x"]) == 3
+    columns = {}
+    for node in nodes.values():
+        columns.setdefault(node["x"], []).append((node["y"], node["id"]))
+    for entries in columns.values():
+        ids = [node_id for _, node_id in sorted(entries)]
+        assert ids == sorted(ids)
+
+    connectors = state["connectors"]
+    assert len(connectors) == len(expected_pairs)
+    by_pair = {}
+    for connector in connectors:
+        pair = (connector["source"], connector["target"])
+        assert pair not in by_pair
+        by_pair[pair] = connector
+    assert set(by_pair) == set(expected_pairs)
+    solid_width = by_pair[(chain_b, chain_c)]["width"]
+    for pair, (colour, style, shape) in expected_pairs.items():
+        connector = by_pair[pair]
+        assert connector["colour"] == colour
+        assert connector["style"] == style
+        assert connector["shape"] == shape
+        assert connector["text"] == ""
+        assert connector["marker"] == f"url(#key-graph-arrow-{colour})"
+        assert key_graph_point_on_box(connector["start"], nodes[pair[0]])
+        assert key_graph_point_on_box(connector["end"], nodes[pair[1]])
+        if style == "double":
+            assert connector["gapCount"] == 1
+            assert connector["dash"] == "none"
+            assert connector["width"] > solid_width
+        elif style == "solid":
+            assert connector["gapCount"] == 0
+            assert connector["dash"] == "none"
+            assert connector["width"] == solid_width
+        else:
+            assert connector["gapCount"] == 0
+            assert connector["dash"] != "none"
+
+    legend = page.locator("#key-graph .key-graph-legend")
+    assert legend.locator("h3").all_inner_texts() == [
+        "Colour: access", "Line style: keys", "Boxes", "Arrows",
+    ]
+    assert legend.locator(".key-graph-legend-entry").all_inner_texts() == [
+        "Read only", "Read and write", "Secret with no key",
+        "Solid: one key", "Double: two or more", "Dashed: no key",
+        "Repository", "Not identified",
+    ]
+    assert legend.locator("p").inner_text() == (
+        "Point from the repository that is read to the one that reads it."
+    )
+    assert legend.locator("svg.key-graph-legend-swatch").evaluate_all(
+        "swatches => swatches.map(swatch => swatch.getAttribute('aria-hidden'))"
+    ) == ["true"] * 8
+    svg_box = svg_locator.bounding_box()
+    legend_box = legend.bounding_box()
+    assert legend_box["x"] >= svg_box["x"] + svg_box["width"]
+
+    theme_colours = {
+        "dark": {
+            "rail": "rgb(87, 153, 214)",
+            "warning": "rgb(255, 209, 140)",
+            "muted": "rgb(185, 200, 216)",
+        },
+        "light": {
+            "rail": "rgb(50, 123, 184)",
+            "warning": "rgb(130, 80, 0)",
+            "muted": "rgb(72, 84, 101)",
+        },
+    }
+    for theme, colours in theme_colours.items():
+        page.get_by_label("Theme", exact=True).select_option(theme)
+        themed = key_graph_drawing_state(page)
+        themed_nodes = {node["id"]: node for node in themed["nodes"]}
+        for connector in themed["connectors"]:
+            assert connector["stroke"] == colours[connector["colour"]]
+        assert key_graph_marker_fills(page) == {
+            name: colours[colour] for name, colour in (
+                ("key-graph-arrow-rail", "rail"),
+                ("key-graph-arrow-warning", "warning"),
+                ("key-graph-arrow-muted", "muted"),
+            )
+        }
+        assert themed_nodes[chain_a]["stroke"] == colours["rail"]
+        assert themed_nodes[unknown]["stroke"] == colours["muted"]
+
+    svg_markup = svg_locator.evaluate("svg => svg.outerHTML")
+    page.evaluate("""() => {
+      window.__keyGraphSvg = document.querySelector('#key-graph svg.key-graph-svg');
+      window.__keyGraphRow = document.querySelectorAll('#key-graph table tbody tr')[0];
+    }""")
+    hovered_row = page.locator("#key-graph table tbody tr").first
+    assert hovered_row.get_attribute("data-key-graph-source") == chain_a
+    assert hovered_row.get_attribute("data-key-graph-target") == chain_b
+    hovered_row.hover()
+    hovered = key_graph_drawing_state(page)
+    for connector in hovered["connectors"]:
+        same_pair = (connector["source"], connector["target"]) == (chain_a, chain_b)
+        assert connector["dim"] is not same_pair
+        assert (connector["opacity"] == 1) is same_pair
+        if not same_pair:
+            assert connector["opacity"] < 1
+
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    kept = page.evaluate("""() => {
+      const svg = document.querySelector('#key-graph svg.key-graph-svg');
+      const row = document.querySelectorAll('#key-graph table tbody tr')[0];
+      return {
+        svgSame: svg === window.__keyGraphSvg,
+        svgConnected: window.__keyGraphSvg.isConnected,
+        rowSame: row === window.__keyGraphRow,
+        dimmed: [...document.querySelectorAll('#key-graph g.key-graph-edge.dim')].map(
+          group => [group.dataset.keyGraphSource, group.dataset.keyGraphTarget]),
+      };
+    }""")
+    assert kept["svgSame"] is True
+    assert kept["svgConnected"] is True
+    assert kept["rowSame"] is True
+    assert {tuple(pair) for pair in kept["dimmed"]} == (
+        set(expected_pairs) - {(chain_a, chain_b)}
+    )
+
+    page.mouse.move(0, 0)
+    page.reload()
+    key_graph_wait_responses(page, 1, 1, 1)
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    reloaded = page.locator("#key-graph svg.key-graph-svg")
+    assert reloaded.evaluate("svg => svg.outerHTML") == svg_markup
