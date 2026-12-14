@@ -5200,8 +5200,9 @@
   function keyGraphRowHtml(edge) {
     const source = text(edge.source);
     const target = text(edge.target);
+    const pairAttrs = ` data-key-graph-source="${source}" data-key-graph-target="${target}"`;
     if (edge.kind === "secret_only") {
-      return `<tr class="key-graph-row" data-key-graph-kind="secret_only">` +
+      return `<tr class="key-graph-row" data-key-graph-kind="secret_only"${pairAttrs}>` +
         `<td>${source}</td><td>${target}</td>` +
         `<td><span class="key-graph-secret-only">Secret with no matching key</span> ` +
         `<span class="key-graph-key">${text(edge.key)}</span></td>` +
@@ -5209,7 +5210,7 @@
         `<td>${dashHtml()}</td><td>${dashHtml()}</td></tr>`;
     }
     const readOnly = edge.read_only;
-    return `<tr class="key-graph-row" data-key-graph-kind="key">` +
+    return `<tr class="key-graph-row" data-key-graph-kind="key"${pairAttrs}>` +
       `<td>${source}</td><td>${target}</td>` +
       `<td>${keyGraphCellText(edge.title)}</td>` +
       `<td><span class="key-graph-access" data-access="${readOnly ? "read" : "write"}">` +
@@ -5240,8 +5241,376 @@
         `${keyGraphDateHtml(collectedAt)}.</p></section>`;
     }
     return keyGraphCollectedHtml(graphDoc) +
+      `<section class="key-graph-panel key-graph-drawing-panel">` +
+      `<div class="key-graph-drawing" data-key-graph-drawing></div></section>` +
       `<section class="key-graph-panel key-graph-table-panel">` +
       `${keyGraphTableHtml(graphDoc)}</section>`;
+  }
+
+  // The deterministic drawing geometry: one box per node, columns laid out by
+  // longest path, with space above for return arcs and to the right for loops.
+  const KEY_GRAPH_NODE_WIDTH = 220;
+  const KEY_GRAPH_NODE_HEIGHT = 46;
+  const KEY_GRAPH_COLUMN_GAP = 180;
+  const KEY_GRAPH_ROW_GAP = 64;
+  const KEY_GRAPH_PADDING = 24;
+  const KEY_GRAPH_TOP_SPACE = 84;
+  const KEY_GRAPH_RIGHT_SPACE = 90;
+  const KEY_GRAPH_ARC_Y = 20;
+  const KEY_GRAPH_ARROW_COLOURS = ["rail", "warning", "muted"];
+
+  function keyGraphSvgElement(name, attributes) {
+    const element = document.createElementNS(SVG_NS, name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+    return element;
+  }
+
+  function keyGraphPairKey(source, target) {
+    return JSON.stringify([source, target]);
+  }
+
+  // One connector per ordered pair: the colour and style come from the key
+  // edges of the pair alone, so parallel keys collapse into one line.
+  function keyGraphPairModels(graphDoc) {
+    const pairs = new Map();
+    graphDoc.edges.forEach((edge) => {
+      const key = keyGraphPairKey(edge.source, edge.target);
+      let pair = pairs.get(key);
+      if (pair === undefined) {
+        pair = {source: edge.source, target: edge.target, keyEdges: 0, writable: false};
+        pairs.set(key, pair);
+      }
+      if (edge.kind !== "key") return;
+      pair.keyEdges += 1;
+      if (!edge.read_only) pair.writable = true;
+    });
+    return [...pairs.values()].sort((first, second) =>
+      scalarCompare(first.source, second.source) || scalarCompare(first.target, second.target));
+  }
+
+  // The cycle-closing pairs of a depth-first search rooted in sorted-id order,
+  // whose outgoing edges are also walked in sorted-id order.  Self-loops are
+  // drawn as loops rather than return arcs.
+  function keyGraphBackPairs(graphDoc, sortedIds) {
+    const outgoing = new Map(sortedIds.map((id) => [id, new Set()]));
+    graphDoc.edges.forEach((edge) => {
+      if (edge.source !== edge.target) outgoing.get(edge.source).add(edge.target);
+    });
+    const neighbours = new Map();
+    sortedIds.forEach((id) => neighbours.set(id, [...outgoing.get(id)].sort(scalarCompare)));
+    const state = new Map();
+    const back = new Set();
+    sortedIds.forEach((root) => {
+      if (state.has(root)) return;
+      state.set(root, 1);
+      const stack = [[root, 0]];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        const targets = neighbours.get(frame[0]);
+        if (frame[1] >= targets.length) {
+          state.set(frame[0], 2);
+          stack.pop();
+          continue;
+        }
+        const target = targets[frame[1]];
+        frame[1] += 1;
+        if (state.get(target) === 1) {
+          back.add(keyGraphPairKey(frame[0], target));
+        } else if (!state.has(target)) {
+          state.set(target, 1);
+          stack.push([target, 0]);
+        }
+      }
+    });
+    return back;
+  }
+
+  // Each node's column is the longest path from the nodes no incoming edge
+  // reaches once the cycle-closing pairs are removed.  Every column keeps its
+  // nodes in sorted-id order.
+  function keyGraphColumns(graphDoc, pairs, backPairs, sortedIds) {
+    const incoming = new Map(sortedIds.map((id) => [id, 0]));
+    const forward = new Map(sortedIds.map((id) => [id, []]));
+    pairs.forEach((pair) => {
+      if (pair.source === pair.target ||
+          backPairs.has(keyGraphPairKey(pair.source, pair.target))) return;
+      forward.get(pair.source).push(pair.target);
+      incoming.set(pair.target, incoming.get(pair.target) + 1);
+    });
+    const depth = new Map(sortedIds.map((id) => [id, 0]));
+    const queue = sortedIds.filter((id) => incoming.get(id) === 0);
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const id = queue[cursor];
+      forward.get(id).forEach((target) => {
+        depth.set(target, Math.max(depth.get(target), depth.get(id) + 1));
+        incoming.set(target, incoming.get(target) - 1);
+        if (incoming.get(target) === 0) queue.push(target);
+      });
+    }
+    return depth;
+  }
+
+  function keyGraphLinePath(start, controlOne, controlTwo, end) {
+    const pair = (x, y) => `${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}`;
+    return `M${pair(start[0], start[1])}C${pair(controlOne[0], controlOne[1])},` +
+      `${pair(controlTwo[0], controlTwo[1])},${pair(end[0], end[1])}`;
+  }
+
+  // The gap path of a double line ends just short of the arrow so the marker
+  // stays visible, as the mock-up's double line does.
+  function keyGraphShortenedEnd(control, end) {
+    const dx = end[0] - control[0];
+    const dy = end[1] - control[1];
+    const length = Math.hypot(dx, dy);
+    if (length <= 12 || length === 0) return end;
+    return [end[0] - (dx / length) * 12, end[1] - (dy / length) * 12];
+  }
+
+  function keyGraphLegendLine(colour, style, double) {
+    const swatch = keyGraphSvgElement("svg", {
+      class: "key-graph-legend-swatch",
+      viewBox: "0 0 44 16",
+      "aria-hidden": "true",
+      "data-key-graph-colour": colour,
+      "data-key-graph-style": style,
+    });
+    swatch.append(keyGraphSvgElement("path", {
+      class: "key-graph-legend-line",
+      d: "M0 8H44",
+    }));
+    if (double) {
+      swatch.append(keyGraphSvgElement("path", {
+        class: "key-graph-legend-gap",
+        d: "M0 8H44",
+      }));
+    }
+    return swatch;
+  }
+
+  function keyGraphLegendBox(kind) {
+    const swatch = keyGraphSvgElement("svg", {
+      class: "key-graph-legend-swatch",
+      viewBox: "0 0 44 16",
+      "aria-hidden": "true",
+    });
+    swatch.append(keyGraphSvgElement("rect", {
+      class: "key-graph-legend-box",
+      "data-key-graph-kind": kind,
+      x: 2,
+      y: 1,
+      width: 40,
+      height: 14,
+      rx: 3,
+    }));
+    return swatch;
+  }
+
+  function keyGraphLegend() {
+    const legend = document.createElement("aside");
+    legend.className = "key-graph-legend";
+    const addHeading = (label) => {
+      const heading = document.createElement("h3");
+      heading.append(document.createTextNode(label));
+      legend.append(heading);
+    };
+    const addEntry = (swatch, label) => {
+      const row = document.createElement("div");
+      row.className = "key-graph-legend-entry";
+      row.append(swatch, document.createTextNode(label));
+      legend.append(row);
+    };
+    addHeading("Colour: access");
+    addEntry(keyGraphLegendLine("rail", "solid", false), "Read only");
+    addEntry(keyGraphLegendLine("warning", "solid", false), "Read and write");
+    addEntry(keyGraphLegendLine("muted", "dashed", false), "Secret with no key");
+    addHeading("Line style: keys");
+    addEntry(keyGraphLegendLine("rail", "solid", false), "Solid: one key");
+    addEntry(keyGraphLegendLine("rail", "double", true), "Double: two or more");
+    addEntry(keyGraphLegendLine("muted", "dashed", false), "Dashed: no key");
+    addHeading("Boxes");
+    addEntry(keyGraphLegendBox("repository"), "Repository");
+    addEntry(keyGraphLegendBox("unknown"), "Not identified");
+    addHeading("Arrows");
+    const arrows = document.createElement("p");
+    arrows.append(document.createTextNode(
+      "Point from the repository that is read to the one that reads it."));
+    legend.append(arrows);
+    return legend;
+  }
+
+  // The graph is built with DOM nodes and text nodes, so every file value is
+  // text and its escaped form is never parsed as markup.  The table is its
+  // text form, which is why the SVG is hidden from assistive technology.
+  function drawKeyGraph(graphDoc) {
+    const container = keyGraphBody.querySelector("[data-key-graph-drawing]");
+    if (container === null) return;
+    const sortedIds = graphDoc.nodes.map((node) => node.id).sort(scalarCompare);
+    const nodesById = new Map(graphDoc.nodes.map((node) => [node.id, node]));
+    const pairs = keyGraphPairModels(graphDoc);
+    const backPairs = keyGraphBackPairs(graphDoc, sortedIds);
+    const depth = keyGraphColumns(graphDoc, pairs, backPairs, sortedIds);
+    const columns = new Map();
+    sortedIds.forEach((id) => {
+      const column = depth.get(id);
+      if (!columns.has(column)) columns.set(column, []);
+      columns.get(column).push(id);
+    });
+    const positions = new Map();
+    let tallest = 0;
+    let lastColumn = 0;
+    columns.forEach((ids, column) => {
+      tallest = Math.max(tallest, ids.length);
+      lastColumn = Math.max(lastColumn, column);
+      ids.forEach((id, row) => {
+        positions.set(id, {
+          x: KEY_GRAPH_PADDING + column * (KEY_GRAPH_NODE_WIDTH + KEY_GRAPH_COLUMN_GAP),
+          y: KEY_GRAPH_TOP_SPACE + row * (KEY_GRAPH_NODE_HEIGHT + KEY_GRAPH_ROW_GAP),
+        });
+      });
+    });
+    const width = KEY_GRAPH_PADDING + (lastColumn + 1) * KEY_GRAPH_NODE_WIDTH +
+      lastColumn * KEY_GRAPH_COLUMN_GAP + KEY_GRAPH_RIGHT_SPACE;
+    const height = KEY_GRAPH_TOP_SPACE + tallest * KEY_GRAPH_NODE_HEIGHT +
+      (tallest - 1) * KEY_GRAPH_ROW_GAP + KEY_GRAPH_PADDING;
+    const svg = keyGraphSvgElement("svg", {
+      class: "key-graph-svg",
+      "aria-hidden": "true",
+      width,
+      height,
+      viewBox: `0 0 ${width} ${height}`,
+    });
+    const defs = keyGraphSvgElement("defs", {});
+    KEY_GRAPH_ARROW_COLOURS.forEach((colour) => {
+      const marker = keyGraphSvgElement("marker", {
+        id: `key-graph-arrow-${colour}`,
+        viewBox: "0 0 10 10",
+        refX: 9,
+        refY: 5,
+        markerUnits: "userSpaceOnUse",
+        markerWidth: 11,
+        markerHeight: 11,
+        orient: "auto",
+      });
+      marker.append(keyGraphSvgElement("path", {
+        class: `key-graph-arrow key-graph-arrow-${colour}`,
+        d: "M0 0L10 5L0 10z",
+      }));
+      defs.append(marker);
+    });
+    svg.append(defs);
+    pairs.forEach((pair) => {
+      const source = positions.get(pair.source);
+      const target = positions.get(pair.target);
+      const colour = pair.writable ? "warning" : pair.keyEdges > 0 ? "rail" : "muted";
+      const style = pair.keyEdges === 0 ? "dashed" : pair.keyEdges === 1 ? "solid" : "double";
+      const loop = pair.source === pair.target;
+      const shape = loop ? "loop"
+        : backPairs.has(keyGraphPairKey(pair.source, pair.target)) ? "return" : "forward";
+      const group = keyGraphSvgElement("g", {
+        class: "key-graph-edge",
+        "data-key-graph-source": pair.source,
+        "data-key-graph-target": pair.target,
+        "data-key-graph-colour": colour,
+        "data-key-graph-style": style,
+        "data-key-graph-shape": shape,
+      });
+      let points;
+      if (shape === "loop") {
+        const right = source.x + KEY_GRAPH_NODE_WIDTH;
+        points = [
+          [right, source.y + 14],
+          [right + 60, source.y - 24],
+          [right + 60, source.y + KEY_GRAPH_NODE_HEIGHT + 24],
+          [right, source.y + 32],
+        ];
+      } else if (shape === "return") {
+        const startX = source.x + KEY_GRAPH_NODE_WIDTH / 2;
+        const endX = target.x + KEY_GRAPH_NODE_WIDTH / 2;
+        points = [
+          [startX, source.y],
+          [startX, KEY_GRAPH_ARC_Y],
+          [endX, KEY_GRAPH_ARC_Y],
+          [endX, target.y],
+        ];
+      } else {
+        const start = [
+          source.x + KEY_GRAPH_NODE_WIDTH,
+          source.y + KEY_GRAPH_NODE_HEIGHT / 2,
+        ];
+        const end = [
+          target.x,
+          target.y + KEY_GRAPH_NODE_HEIGHT / 2,
+        ];
+        points = [
+          start,
+          [start[0] + 90, start[1]],
+          [end[0] - 90, end[1]],
+          end,
+        ];
+      }
+      group.append(keyGraphSvgElement("path", {
+        class: "key-graph-edge-line",
+        d: keyGraphLinePath(...points),
+        "marker-end": `url(#key-graph-arrow-${colour})`,
+      }));
+      if (style === "double") {
+        group.append(keyGraphSvgElement("path", {
+          class: "key-graph-edge-gap",
+          d: keyGraphLinePath(
+            ...points.slice(0, 3),
+            keyGraphShortenedEnd(points[2], points[3])),
+        }));
+      }
+      svg.append(group);
+    });
+    sortedIds.forEach((id) => {
+      const node = nodesById.get(id);
+      const position = positions.get(id);
+      const group = keyGraphSvgElement("g", {
+        class: "key-graph-node-group",
+        "data-key-graph-node": id,
+        "data-key-graph-kind": node.kind,
+      });
+      group.append(keyGraphSvgElement("rect", {
+        class: "key-graph-node",
+        "data-key-graph-kind": node.kind,
+        x: position.x,
+        y: position.y,
+        width: KEY_GRAPH_NODE_WIDTH,
+        height: KEY_GRAPH_NODE_HEIGHT,
+        rx: 8,
+      }));
+      const label = keyGraphSvgElement("text", {
+        class: "key-graph-node-label",
+        x: position.x + KEY_GRAPH_NODE_WIDTH / 2,
+        y: position.y + 28,
+        "text-anchor": "middle",
+      });
+      label.append(document.createTextNode(id));
+      group.append(label);
+      svg.append(group);
+    });
+    container.append(svg, keyGraphLegend());
+  }
+
+  function keyGraphSetDimmed(source, target) {
+    keyGraphBody.querySelectorAll("g.key-graph-edge").forEach((group) => {
+      const active = source !== null &&
+        group.getAttribute("data-key-graph-source") === source &&
+        group.getAttribute("data-key-graph-target") === target;
+      group.classList.toggle("dim", source !== null && !active);
+    });
+  }
+
+  function bindKeyGraphHover() {
+    keyGraphBody.querySelectorAll("tr[data-key-graph-source]").forEach((row) => {
+      row.addEventListener("mouseenter", () => {
+        keyGraphSetDimmed(
+          row.getAttribute("data-key-graph-source"),
+          row.getAttribute("data-key-graph-target"));
+      });
+      row.addEventListener("mouseleave", () => keyGraphSetDimmed(null, null));
+    });
   }
 
   function keyGraphPathHtml(path) {
@@ -5298,6 +5667,10 @@
     if (outcome.state === "ready") {
       renderedKeyGraph = outcome.graph;
       keyGraphBody.innerHTML = keyGraphReadyHtml(outcome.graph);
+      if (outcome.graph.edges.length > 0) {
+        drawKeyGraph(outcome.graph);
+        bindKeyGraphHover();
+      }
       return;
     }
     renderedKeyGraph = null;

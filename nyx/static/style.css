@@ -581,6 +581,65 @@ button { cursor: pointer; background: var(--surface); color: var(--heading); fon
 .key-graph-age { font-variant-numeric: tabular-nums; }
 .key-graph-secret-only { color: var(--muted); }
 .key-graph-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.key-graph-drawing { display: flex; gap: 1.5rem; align-items: flex-start; }
+.key-graph-svg { display: block; flex: 1; min-width: 0; max-width: 1100px; height: auto; }
+.key-graph-svg text { fill: var(--text); font-size: 14px; }
+.key-graph-node, .key-graph-legend-box {
+  fill: var(--page);
+  stroke: var(--rail);
+  stroke-width: 2;
+}
+.key-graph-node[data-key-graph-kind="unknown"],
+.key-graph-legend-box[data-key-graph-kind="unknown"] {
+  stroke: var(--muted);
+  stroke-dasharray: 6 4;
+}
+.key-graph-edge-line, .key-graph-legend-line {
+  fill: none;
+  stroke: var(--rail);
+  stroke-width: 2.5;
+}
+.key-graph-edge[data-key-graph-colour="warning"] .key-graph-edge-line,
+.key-graph-legend-swatch[data-key-graph-colour="warning"] .key-graph-legend-line {
+  stroke: var(--warning);
+}
+.key-graph-edge[data-key-graph-colour="muted"] .key-graph-edge-line,
+.key-graph-legend-swatch[data-key-graph-colour="muted"] .key-graph-legend-line {
+  stroke: var(--muted);
+}
+.key-graph-edge[data-key-graph-style="dashed"] .key-graph-edge-line,
+.key-graph-legend-swatch[data-key-graph-style="dashed"] .key-graph-legend-line {
+  stroke-dasharray: 7 5;
+}
+.key-graph-edge[data-key-graph-style="double"] .key-graph-edge-line,
+.key-graph-legend-swatch[data-key-graph-style="double"] .key-graph-legend-line {
+  stroke-width: 7;
+}
+.key-graph-edge-gap, .key-graph-legend-gap {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 2.6;
+}
+.key-graph-edge.dim { opacity: .15; }
+.key-graph-arrow-rail { fill: var(--rail); }
+.key-graph-arrow-warning { fill: var(--warning); }
+.key-graph-arrow-muted { fill: var(--muted); }
+.key-graph-legend {
+  flex: 0 0 15rem;
+  border-left: 1px solid var(--border);
+  padding-left: 1rem;
+  font-size: .85rem;
+  color: var(--muted);
+}
+.key-graph-legend h3 {
+  margin: 0 0 .3rem;
+  color: var(--text);
+  font-size: .85rem;
+}
+.key-graph-legend h3:not(:first-child) { margin-top: 1rem; }
+.key-graph-legend-entry { display: flex; gap: .6rem; align-items: center; margin: .3rem 0; }
+.key-graph-legend-swatch { display: block; width: 44px; min-width: 44px; height: 16px; flex: none; }
+.key-graph-legend p { margin: .3rem 0; }
 .board-empty { grid-column: 1 / -1; }
 .board-issues {
   grid-column: 1 / -1;
