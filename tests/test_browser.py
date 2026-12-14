@@ -15688,7 +15688,12 @@ def test_key_graph_view_states_follow_the_served_outcome(
     assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
     assert body.locator("h2").count() == 0
 
+    ready_body = json.dumps(
+        {"state": "ready", "path": str(path), "graph": graph_document()}
+    )
     replies = [
+        # A readable ready document under a failing status is still a failure.
+        {"status": 503, "body": ready_body, "content_type": "application/json"},
         {"status": 500, "body": "server error", "content_type": "text/plain"},
         {"status": 200, "body": "not json", "content_type": "text/html"},
         {"abort": True},
@@ -15715,7 +15720,7 @@ def test_key_graph_view_states_follow_the_served_outcome(
         )
 
     page.route("**/api/key-graph", answer_reply)
-    for _ in range(3):
+    for _ in range(4):
         tick()
         playwright.expect(body.locator("h2")).to_have_text(
             "Nyx could not read the deploy-key state"
@@ -15731,6 +15736,12 @@ def test_key_graph_view_states_follow_the_served_outcome(
     assert body.locator("img").count() == 0
     assert body.locator("table").count() == 0
     assert body.locator(".key-graph-collected").count() == 0
+
+    # The graph shown before the failures comes back unchanged and is redrawn.
+    page.unroute("**/api/key-graph")
+    tick()
+    assert body.locator("h2").count() == 0
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
 
 
 def test_key_graph_table_cells_and_in_place_refresh(open_page, monkeypatch, tmp_path):
