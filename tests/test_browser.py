@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
+from key_graph_fixtures import graph_document, graph_path, write_graph
 from test_checkouts import (
     clone,
     commit_file,
@@ -944,6 +945,30 @@ window.fetch = function (...args) {
   }
   if (route.includes("/api/catalog")) window.fetchStarts.catalog++;
   return nyxCountFetch(...args);
+};
+"""
+
+# Counts all three reads of a page and records the key-graph response status;
+# the start count increments synchronously inside the fetch call.
+KEY_GRAPH_FETCH_COUNTER = """
+window.fetchStarts = {catalog: 0, checkouts: 0, keyGraph: 0};
+window.keyGraphResponses = [];
+const nyxCountKeyGraphFetch = window.fetch;
+window.fetch = function (...args) {
+  const route = String(args[0]);
+  if (route.includes("/api/checkouts")) window.fetchStarts.checkouts++;
+  if (route.includes("/api/catalog")) window.fetchStarts.catalog++;
+  if (route.includes("/api/key-graph")) {
+    window.fetchStarts.keyGraph++;
+    return nyxCountKeyGraphFetch(...args).then(function (response) {
+      window.keyGraphResponses.push(response.status);
+      return response;
+    }, function (error) {
+      window.keyGraphResponses.push(0);
+      throw error;
+    });
+  }
+  return nyxCountKeyGraphFetch(...args);
 };
 """
 
@@ -7245,6 +7270,7 @@ def test_checkouts_view_switch_remembers_the_view_and_keeps_preferences(
     "init_script,expected",
     [
         ("localStorage.setItem('spec-tracker-view', 'checkouts');", "checkouts"),
+        ("localStorage.setItem('spec-tracker-view', 'keys');", "keys"),
         ("localStorage.setItem('spec-tracker-view', 'somewhere-else');", "board"),
         (
             "Object.defineProperty(window, 'localStorage', {"
@@ -7252,26 +7278,43 @@ def test_checkouts_view_switch_remembers_the_view_and_keeps_preferences(
             "board",
         ),
     ],
-    ids=["stored-checkouts", "unknown-value", "blocked-storage"],
+    ids=["stored-checkouts", "stored-keys", "unknown-value", "blocked-storage"],
 )
 def test_checkouts_view_starts_in_board_without_a_known_value(
-    open_page, real_checkouts, init_script, expected
+    open_page, real_checkouts, init_script, expected, monkeypatch, tmp_path
 ):
-    """A fresh browser, an unknown value and blocked storage fall back to Board."""
+    """A stored view opens it; an unknown value and blocked storage fall back to Board."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     page = open_page(
         StaticClient(real_checkouts.catalog),
         fake_clock=True,
-        init_script=init_script + RESPONSE_RECORDER,
+        init_script=init_script + RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
     )
     wait_for_responses(page, "checkoutsResponses", 1)
+    if expected == "keys":
+        wait_for_responses(page, "keyGraphResponses", 1)
     settle_frames(page)
-    if expected == "checkouts":
+    starts = page.evaluate("window.fetchStarts")
+    assert starts["keyGraph"] == (1 if expected == "keys" else 0)
+    if expected == "keys":
+        playwright.expect(page.locator("#key-graph")).to_be_visible()
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-board").get_attribute("aria-pressed") == "false"
+        assert page.locator("#view-checkouts").get_attribute("aria-pressed") == "false"
+        playwright.expect(page.locator("#board")).to_be_hidden()
+        playwright.expect(page.locator("#checkouts")).to_be_hidden()
+        assert page.locator("#filter").is_hidden()
+    elif expected == "checkouts":
         playwright.expect(page.locator("#checkouts")).to_be_visible()
         assert page.locator("#view-checkouts").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "false"
     else:
         playwright.expect(page.locator("#board")).to_be_visible()
         assert page.locator("#view-board").get_attribute("aria-pressed") == "true"
+        assert page.locator("#view-keys").get_attribute("aria-pressed") == "false"
         assert page.locator("#checkouts").evaluate(
+            "view => getComputedStyle(view).display") == "none"
+        assert page.locator("#key-graph").evaluate(
             "view => getComputedStyle(view).display") == "none"
     # Switching works in every case, including with storage unavailable.
     page.locator("#view-checkouts").click()
@@ -15276,3 +15319,581 @@ def test_board_marks_clean_synced_projects_and_follows_each_scan(
     page.get_by_label("Hide empty rows and columns", exact=True).uncheck()
     playwright.expect(page.locator(".no-eligible-stages")).to_be_visible()
     expect_headings(marked)
+
+
+# ---------------------------------------------------------------------------
+# The Deploy keys view
+# ---------------------------------------------------------------------------
+
+
+def key_graph_client_state(page):
+    """The fetch starts and completed responses the page has recorded."""
+    return page.evaluate(
+        "() => ({"
+        " starts: {...window.fetchStarts},"
+        " catalog: window.catalogResponses.length,"
+        " checkouts: window.checkoutsResponses.length,"
+        " keyGraph: window.keyGraphResponses.length"
+        "})"
+    )
+
+
+def key_graph_wait_responses(page, catalog, checkouts, key_graph, timeout=5000):
+    """Wait for those response counts, then let the page's continuations run."""
+    page.wait_for_function(
+        "(expected) => window.catalogResponses.length >= expected.catalog &&"
+        " window.checkoutsResponses.length >= expected.checkouts &&"
+        " window.keyGraphResponses.length >= expected.keyGraph",
+        arg={"catalog": catalog, "checkouts": checkouts, "keyGraph": key_graph},
+        timeout=timeout,
+    )
+    for _ in range(4):
+        settle_frames(page)
+
+
+def key_graph_start_delta(page, before):
+    """The fetch starts each route gained since ``before``."""
+    after = page.evaluate("() => ({...window.fetchStarts})")
+    return {name: after[name] - before[name] for name in after}
+
+
+def key_graph_local_date(value):
+    """The view's local date for one UTC timestamp."""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    return moment.strftime("%Y-%m-%d")
+
+
+def key_graph_age_words(value, reference):
+    """The view's age words for one UTC timestamp against a reference instant."""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    observed = datetime.fromisoformat(reference.replace("Z", "+00:00"))
+    minutes = int(max(0, (observed - moment).total_seconds()) // 60)
+    if minutes < 1:
+        return "<1 min"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} h"
+    return f"{hours // 24} d"
+
+
+def key_graph_moment_words(value, reference):
+    return f"{key_graph_local_date(value)} ({key_graph_age_words(value, reference)} ago)"
+
+
+def test_deploy_keys_view_switch_keeps_search_and_board_state(
+    open_page, monkeypatch, tmp_path
+):
+    """One view at a time, focus on the pressed switch, search and boxes kept."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    board_switch = page.locator("#view-board")
+    checkouts_switch = page.locator("#view-checkouts")
+    keys_switch = page.locator("#view-keys")
+    filter_field = page.locator("#filter")
+    search_label = page.locator('label[for="filter"]')
+    terminal = page.get_by_label("Hide terminal rows", exact=True)
+    compact = page.get_by_label("Hide empty rows and columns", exact=True)
+    quiet = page.get_by_label("Hide quiet repositories", exact=True)
+
+    assert board_switch.get_attribute("aria-pressed") == "true"
+    assert checkouts_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.inner_text() == "Deploy keys"
+    assert page.locator("#key-graph h1").inner_text() == "Deploy keys"
+    assert page.locator("#board").is_visible()
+    assert page.locator("#key-graph").is_hidden()
+    assert page.locator("#checkouts").is_hidden()
+    assert terminal.is_visible()
+    assert compact.is_visible()
+    assert quiet.is_hidden()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert page.locator("#work-item-panel").is_visible()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+
+    filter_field.fill("gate")
+    playwright.expect(page.locator("#board .card:visible")).to_have_count(1)
+    assert "Gate step" in page.locator("#board .card:visible").inner_text()
+    terminal.uncheck()
+    compact.uncheck()
+    assert not terminal.is_checked()
+    assert not compact.is_checked()
+    page.locator("#board .card:visible").click()
+    playwright.expect(page.locator("#work-item-panel")).to_be_visible()
+
+    keys_switch.click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    playwright.expect(page.locator("#board")).to_be_hidden()
+    playwright.expect(page.locator("#checkouts")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "false"
+    assert checkouts_switch.get_attribute("aria-pressed") == "false"
+    assert keys_switch.get_attribute("aria-pressed") == "true"
+    assert page.evaluate("document.activeElement.id") == "view-keys"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "keys"
+    assert terminal.is_hidden()
+    assert compact.is_hidden()
+    assert quiet.is_hidden()
+    assert search_label.is_hidden()
+    assert filter_field.is_hidden()
+    assert page.locator("#work-item-panel").is_hidden()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+    assert filter_field.input_value() == "gate"
+    wait_for_responses(page, "keyGraphResponses", 1)
+    settle_frames(page)
+
+    board_switch.click()
+    playwright.expect(page.locator("#board")).to_be_visible()
+    playwright.expect(page.locator("#key-graph")).to_be_hidden()
+    playwright.expect(page.locator("#checkouts")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "true"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("document.activeElement.id") == "view-board"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "board"
+    assert terminal.is_visible()
+    assert compact.is_visible()
+    assert not terminal.is_checked()
+    assert not compact.is_checked()
+    assert quiet.is_hidden()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert filter_field.input_value() == "gate"
+    assert page.locator("#work-item-panel").is_visible()
+    playwright.expect(page.locator("#board .card:visible")).to_have_count(1)
+    assert "Gate step" in page.locator("#board .card:visible").inner_text()
+
+    checkouts_switch.click()
+    playwright.expect(page.locator("#checkouts")).to_be_visible()
+    playwright.expect(page.locator("#board")).to_be_hidden()
+    playwright.expect(page.locator("#key-graph")).to_be_hidden()
+    assert board_switch.get_attribute("aria-pressed") == "false"
+    assert checkouts_switch.get_attribute("aria-pressed") == "true"
+    assert keys_switch.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("document.activeElement.id") == "view-checkouts"
+    assert page.evaluate("localStorage.getItem('spec-tracker-view')") == "checkouts"
+    assert terminal.is_hidden()
+    assert compact.is_hidden()
+    assert quiet.is_visible()
+    assert search_label.is_visible()
+    assert filter_field.is_visible()
+    assert page.locator("#work-item-panel").is_hidden()
+    assert page.locator("#stage-order-heading").is_visible()
+    assert page.locator('label[for="theme"]').is_visible()
+    assert page.locator("#theme").is_visible()
+
+
+def test_key_graph_fetch_lifecycle_follows_the_shown_view(
+    open_page, monkeypatch, tmp_path
+):
+    """Only the shown Deploy keys view asks for the key graph; the other reads stay."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    assert page.evaluate("window.fetchStarts") == {
+        "catalog": 1, "checkouts": 1, "keyGraph": 0,
+    }
+
+    def expect_delta(action, key_graph):
+        before = key_graph_client_state(page)
+        action()
+        delta = key_graph_start_delta(page, before["starts"])
+        assert delta == {"catalog": 1, "checkouts": 1, "keyGraph": key_graph}
+        key_graph_wait_responses(
+            page,
+            before["catalog"] + 1,
+            before["checkouts"] + 1,
+            before["keyGraph"] + key_graph,
+        )
+
+    def tick(key_graph):
+        expect_delta(lambda: page.clock.fast_forward(POLL_INTERVAL_MS), key_graph)
+
+    def focus(key_graph):
+        expect_delta(
+            lambda: page.evaluate("() => window.dispatchEvent(new Event('focus'))"),
+            key_graph,
+        )
+
+    def return_to_page(key_graph):
+        expect_delta(
+            lambda: page.evaluate(
+                "() => document.dispatchEvent(new Event('visibilitychange'))"
+            ),
+            key_graph,
+        )
+
+    tick(0)
+    focus(0)
+    return_to_page(0)
+
+    before = key_graph_client_state(page)
+    page.locator("#view-checkouts").click()
+    playwright.expect(page.locator("#checkouts")).to_be_visible()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 0,
+    }
+    tick(0)
+    focus(0)
+
+    from nyx import server as server_module
+
+    real_read_key_graph = server_module.read_key_graph
+    entered = threading.Event()
+    release = threading.Event()
+    held = {"active": True}
+
+    def held_read_key_graph():
+        if held["active"]:
+            held["active"] = False
+            entered.set()
+            release.wait(timeout=10)
+        return real_read_key_graph()
+
+    monkeypatch.setattr(server_module, "read_key_graph", held_read_key_graph)
+    before = key_graph_client_state(page)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 1,
+    }
+    assert entered.wait(timeout=10), "the held key-graph read never started"
+
+    # A tick and a focus that find the first read pending send no second one.
+    tick(0)
+    focus(0)
+    pending = key_graph_client_state(page)
+    release.set()
+    key_graph_wait_responses(
+        page, pending["catalog"], pending["checkouts"], pending["keyGraph"] + 1
+    )
+    assert page.evaluate("window.keyGraphResponses") == [200]
+
+    tick(1)
+    focus(1)
+    return_to_page(1)
+
+    before = key_graph_client_state(page)
+    page.locator("#view-board").click()
+    assert key_graph_start_delta(page, before["starts"]) == {
+        "catalog": 0, "checkouts": 0, "keyGraph": 0,
+    }
+
+
+def test_key_graph_view_states_follow_the_served_outcome(
+    open_page, monkeypatch, tmp_path
+):
+    """Every read state is text, errors drop the table, and bad HTTP bodies stay safe."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = graph_path(tmp_path)
+    write_graph(tmp_path, graph_document())
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    body = page.locator("#key-graph")
+
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
+
+    def tick():
+        before = key_graph_client_state(page)
+        page.clock.fast_forward(POLL_INTERVAL_MS)
+        key_graph_wait_responses(
+            page,
+            before["catalog"] + 1,
+            before["checkouts"] + 1,
+            before["keyGraph"] + 1,
+        )
+
+    invalid = graph_document()
+    invalid["links"] = invalid.pop("edges")
+    write_graph(tmp_path, invalid)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "The file is invalid:" in shown
+    assert "edges is missing" in shown
+    assert "links" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    path.unlink()
+    path.mkdir()
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "The file is unreadable:" in shown
+    assert "not a regular file" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+    path.rmdir()
+
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("No deploy-key file")
+    shown = body.inner_text()
+    assert str(path) in shown
+    assert "Any tool can produce this file" in shown
+    assert "docs/systems/key-graph/README.md" in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    unsupported = graph_document()
+    unsupported["graph"]["version"] = 2
+    write_graph(tmp_path, unsupported)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 2" in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    empty = graph_document()
+    empty["edges"] = []
+    write_graph(tmp_path, empty)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("No deploy keys or secrets")
+    shown = body.inner_text()
+    collected = key_graph_local_date(empty["graph"]["collected_at"])
+    assert f"Collected {collected}" in shown
+    assert f"as of the collection of {collected}" in shown
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table").count() == 0
+
+    write_graph(tmp_path, graph_document())
+    tick()
+    assert body.locator(".key-graph-collected").count() == 1
+    assert body.locator("table tbody tr").count() == len(graph_document()["edges"])
+    assert body.locator("h2").count() == 0
+
+    replies = [
+        {"status": 500, "body": "server error", "content_type": "text/plain"},
+        {"status": 200, "body": "not json", "content_type": "text/html"},
+        {"abort": True},
+        {
+            "status": 200,
+            "body": json.dumps({
+                "state": "invalid",
+                "path": "<b>path</b>",
+                "reason": "<img src=x onerror=alert(1)>",
+            }),
+            "content_type": "application/json",
+        },
+    ]
+
+    def answer_reply(route):
+        reply = replies.pop(0)
+        if reply.get("abort"):
+            route.abort()
+            return
+        route.fulfill(
+            status=reply["status"],
+            body=reply["body"],
+            content_type=reply["content_type"],
+        )
+
+    page.route("**/api/key-graph", answer_reply)
+    for _ in range(3):
+        tick()
+        playwright.expect(body.locator("h2")).to_have_text(
+            "Nyx could not read the deploy-key state"
+        )
+        assert body.locator("table").count() == 0
+        assert body.locator(".key-graph-collected").count() == 0
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "<b>path</b>" in shown
+    assert "<img src=x onerror=alert(1)>" in shown
+    assert body.locator("b").count() == 0
+    assert body.locator("img").count() == 0
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+
+def test_key_graph_table_cells_and_in_place_refresh(open_page, monkeypatch, tmp_path):
+    """Every cell renders verbatim and an equal graph keeps the table in place."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    page = open_page(
+        StaticClient(board_payload()),
+        fake_clock=True,
+        init_script=RESPONSE_RECORDER + KEY_GRAPH_FETCH_COUNTER,
+    )
+    key_graph_wait_responses(page, 1, 1, 0)
+    base = datetime.fromisoformat(
+        page.evaluate("new Date().toISOString()").replace("Z", "+00:00")
+    ).replace(microsecond=0)
+    base_text = base.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def stamp(offset):
+        return (base - offset).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    doc = graph_document()
+    doc["graph"]["collected_at"] = stamp(timedelta(minutes=5, seconds=30))
+    created_offsets = {
+        0: timedelta(minutes=5, seconds=30),
+        1: timedelta(minutes=7, seconds=30),
+        2: timedelta(hours=3, seconds=30),
+        3: timedelta(days=2, seconds=30),
+        4: timedelta(days=4, seconds=30),
+        6: timedelta(days=1, seconds=30),
+        7: timedelta(minutes=12, seconds=30),
+        8: timedelta(seconds=30),
+    }
+    last_offsets = {
+        0: timedelta(hours=2, seconds=30),
+        2: timedelta(days=1, seconds=30),
+        4: timedelta(minutes=8, seconds=30),
+        7: timedelta(days=7, seconds=30),
+    }
+    for index, edge in enumerate(doc["edges"]):
+        if edge["kind"] == "secret_only":
+            continue
+        edge["created_at"] = stamp(created_offsets[index])
+        offset = last_offsets.get(index)
+        edge["last_used"] = None if offset is None else stamp(offset)
+    write_graph(tmp_path, doc)
+    page.locator("#view-keys").click()
+    playwright.expect(page.locator("#key-graph")).to_be_visible()
+    key_graph_wait_responses(page, 1, 1, 1)
+    table = page.locator("#key-graph table")
+    assert table.locator("thead th").all_inner_texts() == [
+        "Repository read", "Read by", "Key title", "Access", "Added",
+        "Last used (as of collection)", "Reader known from", "Secret in",
+    ]
+    rows = table.locator("tbody tr")
+    assert rows.count() == len(doc["edges"])
+
+    expected_rows = []
+    for edge in doc["edges"]:
+        if edge["kind"] == "secret_only":
+            expected_rows.append([
+                edge["source"], edge["target"],
+                f"Secret with no matching key {edge['key']}",
+                "—", "—", "—", "—", "—",
+            ])
+            continue
+        basis = {
+            "title+secret": "title and secret", "secret": "secret", None: "Unknown",
+        }[edge["reader_basis"]]
+        expected_rows.append([
+            edge["source"],
+            edge["target"],
+            edge["title"],
+            "Read only" if edge["read_only"] else "Read and write",
+            key_graph_moment_words(edge["created_at"], base_text),
+            "Never" if edge["last_used"] is None
+            else key_graph_moment_words(edge["last_used"], base_text),
+            basis,
+            ", ".join(edge["secret_stores"]) if edge["secret_stores"] else "—",
+        ])
+
+    def cell_texts(row):
+        return [
+            re.sub(r"\s+", " ", cell).strip() for cell in row.locator("td").all_inner_texts()
+        ]
+
+    actual_rows = [cell_texts(rows.nth(index)) for index in range(rows.count())]
+    assert actual_rows == expected_rows
+    assert actual_rows[1][5] == "Never"
+    assert actual_rows[2][6] == "Unknown"
+    assert actual_rows[-1][1] == "<b>x</b>"
+    assert table.locator("b, img").count() == 0
+    assert table.locator(".key-graph-secret-only").inner_text() == (
+        "Secret with no matching key"
+    )
+
+    page.evaluate("""() => {
+      const rows = document.querySelectorAll('#key-graph table tbody tr');
+      const row = rows[0];
+      const titleCell = row.querySelectorAll('td')[2];
+      row.dataset.marked = 'row';
+      titleCell.dataset.marked = 'title';
+      window.__keyGraphMarked = {row, title: titleCell};
+      const range = document.createRange();
+      range.selectNodeContents(titleCell);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      window.__keyGraphSelection = selection.toString();
+    }""")
+    assert page.evaluate("window.__keyGraphSelection") == doc["edges"][0]["title"]
+
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(60_000)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    assert page.locator("#key-graph .key-graph-collected .key-graph-age").inner_text() == (
+        "6 min"
+    )
+    rows = table.locator("tbody tr")
+    assert rows.nth(0).locator("td").nth(4).locator(".key-graph-age").inner_text() == (
+        "6 min"
+    )
+    assert rows.nth(4).locator("td").nth(5).locator(".key-graph-age").inner_text() == (
+        "9 min"
+    )
+    assert rows.nth(8).locator("td").nth(4).locator(".key-graph-age").inner_text() == (
+        "1 min"
+    )
+    marked = page.evaluate("""() => {
+      const row = document.querySelector('#key-graph [data-marked="row"]');
+      const title = document.querySelector('#key-graph [data-marked="title"]');
+      return {
+        rowSame: row === window.__keyGraphMarked.row,
+        titleSame: title === window.__keyGraphMarked.title,
+        rowConnected: window.__keyGraphMarked.row.isConnected,
+        titleConnected: window.__keyGraphMarked.title.isConnected,
+        selection: window.getSelection().toString(),
+      };
+    }""")
+    assert marked == {
+        "rowSame": True,
+        "titleSame": True,
+        "rowConnected": True,
+        "titleConnected": True,
+        "selection": doc["edges"][0]["title"],
+    }
+
+    changed = copy.deepcopy(doc)
+    changed["edges"][0]["title"] = "Changed example title"
+    write_graph(tmp_path, changed)
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    rows = table.locator("tbody tr")
+    assert rows.count() == len(doc["edges"])
+    assert rows.nth(0).locator("td").nth(2).inner_text() == "Changed example title"
+    assert page.evaluate("() => !window.__keyGraphMarked.row.isConnected")
+    assert page.evaluate("() => !window.__keyGraphMarked.title.isConnected")
