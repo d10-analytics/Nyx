@@ -19,6 +19,7 @@ from key_graph_fixtures import (
 )
 
 from nyx import catalog, key_graph
+from nyx.models import MAX_TEXT_UNITS
 
 MAX_OUTPUT_BYTES = catalog.MAX_OUTPUT_BYTES
 
@@ -301,6 +302,15 @@ def _document_payload(
     return build
 
 
+def _over_limit_integer_payload(mutate: Callable[[dict[str, Any]], object]) -> bytes:
+    document = graph_document()
+    mutate(document)
+    payload = _payload(document)
+    marker = b'"__over_limit__"'
+    assert payload.count(marker) == 1
+    return payload.replace(marker, b"9" * 5000)
+
+
 def _update_document(document: dict[str, Any], **changes: Any) -> None:
     document.update(changes)
 
@@ -368,6 +378,20 @@ def _invalid_cases() -> list[Any]:
             lambda: _payload(graph_document())[:-1] + b', "extra": NaN}',
             ("NaN",),
             id="non-finite-number",
+        ),
+        pytest.param(
+            lambda: _over_limit_integer_payload(
+                partial(_update_graph, version="__over_limit__")
+            ),
+            ("key graph",),
+            id="graph-version-over-integer-limit",
+        ),
+        pytest.param(
+            lambda: _over_limit_integer_payload(
+                partial(_update_document, extra="__over_limit__")
+            ),
+            ("key graph",),
+            id="extra-field-over-integer-limit",
         ),
         pytest.param(lambda: b"[]", ("top level",), id="top-level-not-object"),
         pytest.param(
@@ -617,6 +641,7 @@ def test_invalid_document_names_the_first_failing_place(
     reason = outcome["reason"]
     assert isinstance(reason, str)
     assert reason
+    assert len(reason) <= MAX_TEXT_UNITS
     for fragment in expected:
         assert fragment in reason
 
