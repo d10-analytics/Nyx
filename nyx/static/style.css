@@ -583,7 +583,12 @@ button { cursor: pointer; background: var(--surface); color: var(--heading); fon
 .key-graph-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .key-graph-drawing { display: flex; gap: 1.5rem; align-items: flex-start; }
 .key-graph-svg { display: block; flex: 1; min-width: 0; max-width: 1100px; height: auto; }
-.key-graph-svg text { fill: var(--text); font-size: 14px; }
+.key-graph-svg text {
+  fill: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  white-space: pre;
+}
 .key-graph-node, .key-graph-legend-box {
   fill: var(--page);
   stroke: var(--rail);

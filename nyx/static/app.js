@@ -5247,16 +5247,29 @@
       `${keyGraphTableHtml(graphDoc)}</section>`;
   }
 
-  // The deterministic drawing geometry: one box per node, columns laid out by
-  // longest path, with space above for return arcs and to the right for loops.
+  // The deterministic drawing geometry.  Every box has one width and grows in
+  // height to show its whole id, wrapped onto lines.  A connector between
+  // neighbouring columns stays in the gap between them; every other connector
+  // leaves its box sideways onto a vertical track of its own in a column gap
+  // and a horizontal lane of its own above (return arcs) or below
+  // (column-skipping connectors) every box.  No connector therefore crosses a
+  // box it does not join, and no two connectors share a stretch of line.
   const KEY_GRAPH_NODE_WIDTH = 220;
-  const KEY_GRAPH_NODE_HEIGHT = 46;
-  const KEY_GRAPH_COLUMN_GAP = 180;
+  const KEY_GRAPH_NODE_MIN_HEIGHT = 46;
+  const KEY_GRAPH_LABEL_PAD = 12;
+  const KEY_GRAPH_LINE_HEIGHT = 16;
+  const KEY_GRAPH_LINE_UNITS = 24;
+  const KEY_GRAPH_PORT_GAP = 16;
+  const KEY_GRAPH_COLUMN_GAP = 140;
   const KEY_GRAPH_ROW_GAP = 64;
   const KEY_GRAPH_PADDING = 24;
-  const KEY_GRAPH_TOP_SPACE = 84;
-  const KEY_GRAPH_RIGHT_SPACE = 90;
-  const KEY_GRAPH_ARC_Y = 20;
+  const KEY_GRAPH_TRACK_GAP = 12;
+  const KEY_GRAPH_TRACK_MARGIN = 18;
+  const KEY_GRAPH_LANE_GAP = 12;
+  const KEY_GRAPH_LANE_MARGIN = 18;
+  const KEY_GRAPH_LOOP_HEIGHT = 34;
+  const KEY_GRAPH_CORNER = 6;
+  const KEY_GRAPH_BREAK_AFTER = new Set(["/", "-", "_", ":", ".", "@", " "]);
   const KEY_GRAPH_ARROW_COLOURS = ["rail", "warning", "muted"];
 
   function keyGraphSvgElement(name, attributes) {
@@ -5350,10 +5363,42 @@
     return depth;
   }
 
-  function keyGraphLinePath(start, controlOne, controlTwo, end) {
-    const pair = (x, y) => `${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}`;
-    return `M${pair(start[0], start[1])}C${pair(controlOne[0], controlOne[1])},` +
-      `${pair(controlTwo[0], controlTwo[1])},${pair(end[0], end[1])}`;
+  function keyGraphPoint(point) {
+    return `${Math.round(point[0] * 10) / 10} ${Math.round(point[1] * 10) / 10}`;
+  }
+
+  // A label character takes one unit of the monospace face and a wide (East
+  // Asian or pictographic) one two, so a line of KEY_GRAPH_LINE_UNITS units
+  // fits inside the box.  A line prefers to end after a separator in its
+  // second half; the lines together hold the whole id.
+  function keyGraphCharacterUnits(character) {
+    return character.codePointAt(0) >= 0x1100 ? 2 : 1;
+  }
+
+  function keyGraphLabelLines(id) {
+    const characters = [...id];
+    const lines = [];
+    let start = 0;
+    while (start < characters.length) {
+      let end = start;
+      let units = 0;
+      while (end < characters.length &&
+          units + keyGraphCharacterUnits(characters[end]) <= KEY_GRAPH_LINE_UNITS) {
+        units += keyGraphCharacterUnits(characters[end]);
+        end += 1;
+      }
+      if (end < characters.length) {
+        for (let index = end - 1; index > start + (end - start) / 2; index -= 1) {
+          if (KEY_GRAPH_BREAK_AFTER.has(characters[index])) {
+            end = index + 1;
+            break;
+          }
+        }
+      }
+      lines.push(characters.slice(start, end).join(""));
+      start = end;
+    }
+    return lines.length > 0 ? lines : [""];
   }
 
   // The gap path of a double line ends just short of the arrow so the marker
@@ -5362,8 +5407,45 @@
     const dx = end[0] - control[0];
     const dy = end[1] - control[1];
     const length = Math.hypot(dx, dy);
-    if (length <= 12 || length === 0) return end;
+    if (length <= 12) return end;
     return [end[0] - (dx / length) * 12, end[1] - (dy / length) * 12];
+  }
+
+  // A curve is one cubic segment; a routed line is a polyline whose corners
+  // are rounded.  `trimEnd` stops the line short of its arrow.
+  function keyGraphRoutePath(route, trimEnd) {
+    const points = route.points.slice();
+    const last = points.length - 1;
+    if (trimEnd) points[last] = keyGraphShortenedEnd(points[last - 1], points[last]);
+    if (route.curve) {
+      return `M${keyGraphPoint(points[0])}C${keyGraphPoint(points[1])},` +
+        `${keyGraphPoint(points[2])},${keyGraphPoint(points[3])}`;
+    }
+    let path = `M${keyGraphPoint(points[0])}`;
+    for (let index = 1; index < last; index += 1) {
+      const previous = points[index - 1];
+      const corner = points[index];
+      const next = points[index + 1];
+      const fullNext = route.points[index + 1];
+      const before = Math.hypot(corner[0] - previous[0], corner[1] - previous[1]);
+      const after = Math.hypot(next[0] - corner[0], next[1] - corner[1]);
+      const fullAfter = Math.hypot(fullNext[0] - corner[0], fullNext[1] - corner[1]);
+      const radius = Math.min(KEY_GRAPH_CORNER, before / 2, fullAfter / 2, after);
+      if (radius <= 0) {
+        path += `L${keyGraphPoint(corner)}`;
+        continue;
+      }
+      const into = [
+        corner[0] - ((corner[0] - previous[0]) / before) * radius,
+        corner[1] - ((corner[1] - previous[1]) / before) * radius,
+      ];
+      const out = [
+        corner[0] + ((next[0] - corner[0]) / after) * radius,
+        corner[1] + ((next[1] - corner[1]) / after) * radius,
+      ];
+      path += `L${keyGraphPoint(into)}Q${keyGraphPoint(corner)},${keyGraphPoint(out)}`;
+    }
+    return `${path}L${keyGraphPoint(points[last])}`;
   }
 
   function keyGraphLegendLine(colour, style, double) {
@@ -5449,29 +5531,144 @@
     const pairs = keyGraphPairModels(graphDoc);
     const backPairs = keyGraphBackPairs(graphDoc, sortedIds);
     const depth = keyGraphColumns(graphDoc, pairs, backPairs, sortedIds);
-    const columns = new Map();
+    const columns = [];
+    const rows = new Map();
     sortedIds.forEach((id) => {
       const column = depth.get(id);
-      if (!columns.has(column)) columns.set(column, []);
-      columns.get(column).push(id);
+      while (columns.length <= column) columns.push([]);
+      rows.set(id, columns[column].length);
+      columns[column].push(id);
     });
+
+    // A forward pair between neighbouring columns is a curve; a return arc
+    // or a column-skipping pair is routed round the boxes on its own lane.
+    const connectors = pairs.map((pair) => {
+      const back = backPairs.has(keyGraphPairKey(pair.source, pair.target));
+      const span = depth.get(pair.target) - depth.get(pair.source);
+      let route = back ? "return" : span === 1 ? "curve" : "skip";
+      if (pair.source === pair.target) route = "loop";
+      return {
+        source: pair.source,
+        target: pair.target,
+        colour: pair.writable ? "warning" : pair.keyEdges > 0 ? "rail" : "muted",
+        style: pair.keyEdges === 0 ? "dashed" : pair.keyEdges === 1 ? "solid" : "double",
+        shape: route === "loop" ? "loop" : route === "return" ? "return" : "forward",
+        route,
+      };
+    });
+    const spanOf = (connector) =>
+      Math.abs(depth.get(connector.target) - depth.get(connector.source));
+    // Shorter spans take the lanes nearest the boxes, so wider lanes nest
+    // around them; the sort is stable, so equal spans keep pair order.
+    const laned = (route) => connectors
+      .filter((connector) => connector.route === route)
+      .sort((first, second) => spanOf(first) - spanOf(second));
+    const returns = laned("return");
+    const skips = laned("skip");
+    returns.forEach((connector, lane) => { connector.lane = lane; });
+    skips.forEach((connector, lane) => { connector.lane = lane; });
+
+    const sides = new Map(sortedIds.map((id) => [id, {out: [], in: []}]));
+    connectors.forEach((connector) => {
+      if (connector.route === "loop") return;
+      sides.get(connector.source).out.push(connector);
+      sides.get(connector.target).in.push(connector);
+    });
+    const labels = new Map(sortedIds.map((id) => [id, keyGraphLabelLines(id)]));
+    const heights = new Map(sortedIds.map((id) => {
+      const side = sides.get(id);
+      return [id, Math.max(
+        KEY_GRAPH_NODE_MIN_HEIGHT,
+        labels.get(id).length * KEY_GRAPH_LINE_HEIGHT + 2 * KEY_GRAPH_LABEL_PAD,
+        (Math.max(side.out.length, side.in.length) + 1) * KEY_GRAPH_PORT_GAP,
+      )];
+    }));
+
+    const leaving = columns.map(() => 0);
+    const entering = columns.map(() => 0);
+    [...returns, ...skips].forEach((connector) => {
+      leaving[depth.get(connector.source)] += 1;
+      entering[depth.get(connector.target)] += 1;
+    });
+    const trackSpan = (count) =>
+      count > 0 ? KEY_GRAPH_TRACK_MARGIN + (count - 1) * KEY_GRAPH_TRACK_GAP : 0;
+    let gap = KEY_GRAPH_COLUMN_GAP;
+    for (let column = 0; column + 1 < columns.length; column += 1) {
+      gap = Math.max(gap, trackSpan(leaving[column]) + trackSpan(entering[column + 1]) +
+        2 * KEY_GRAPH_TRACK_MARGIN);
+    }
+    const columnX = columns.map((ids, column) => KEY_GRAPH_PADDING + trackSpan(entering[0]) +
+      column * (KEY_GRAPH_NODE_WIDTH + gap));
+    const lastColumn = columns.length - 1;
+    const width = columnX[lastColumn] + KEY_GRAPH_NODE_WIDTH + trackSpan(leaving[lastColumn]) +
+      KEY_GRAPH_PADDING;
+
+    const topLoop = connectors.some((connector) =>
+      connector.route === "loop" && rows.get(connector.source) === 0);
+    const boxesTop = KEY_GRAPH_PADDING +
+      (returns.length > 0 ? (returns.length - 1) * KEY_GRAPH_LANE_GAP + KEY_GRAPH_LANE_MARGIN : 0) +
+      (topLoop ? KEY_GRAPH_LOOP_HEIGHT : 0);
     const positions = new Map();
-    let tallest = 0;
-    let lastColumn = 0;
+    let boxesBottom = boxesTop;
     columns.forEach((ids, column) => {
-      tallest = Math.max(tallest, ids.length);
-      lastColumn = Math.max(lastColumn, column);
-      ids.forEach((id, row) => {
-        positions.set(id, {
-          x: KEY_GRAPH_PADDING + column * (KEY_GRAPH_NODE_WIDTH + KEY_GRAPH_COLUMN_GAP),
-          y: KEY_GRAPH_TOP_SPACE + row * (KEY_GRAPH_NODE_HEIGHT + KEY_GRAPH_ROW_GAP),
-        });
+      let y = boxesTop;
+      ids.forEach((id) => {
+        positions.set(id, {x: columnX[column], y, height: heights.get(id)});
+        boxesBottom = Math.max(boxesBottom, y + heights.get(id));
+        y += heights.get(id) + KEY_GRAPH_ROW_GAP;
       });
     });
-    const width = KEY_GRAPH_PADDING + (lastColumn + 1) * KEY_GRAPH_NODE_WIDTH +
-      lastColumn * KEY_GRAPH_COLUMN_GAP + KEY_GRAPH_RIGHT_SPACE;
-    const height = KEY_GRAPH_TOP_SPACE + tallest * KEY_GRAPH_NODE_HEIGHT +
-      (tallest - 1) * KEY_GRAPH_ROW_GAP + KEY_GRAPH_PADDING;
+    const height = boxesBottom + KEY_GRAPH_PADDING +
+      (skips.length > 0 ? KEY_GRAPH_LANE_MARGIN + (skips.length - 1) * KEY_GRAPH_LANE_GAP : 0);
+    const laneY = (connector) => (connector.route === "return"
+      ? KEY_GRAPH_PADDING + (returns.length - 1 - connector.lane) * KEY_GRAPH_LANE_GAP
+      : boxesBottom + KEY_GRAPH_LANE_MARGIN + connector.lane * KEY_GRAPH_LANE_GAP);
+
+    // Each connector has its own port on a box side: return arcs at the top,
+    // curves in the order of the boxes they join, skipping lines at the bottom.
+    const centreY = (id) => positions.get(id).y + positions.get(id).height / 2;
+    const routeRank = {return: 0, curve: 1, skip: 2};
+    const sideOrder = (other) => (first, second) =>
+      routeRank[first.route] - routeRank[second.route] ||
+      (first.route === "curve"
+        ? centreY(other(first)) - centreY(other(second))
+        : first.lane - second.lane);
+    sortedIds.forEach((id) => {
+      const side = sides.get(id);
+      const box = positions.get(id);
+      side.out.sort(sideOrder((connector) => connector.target));
+      side.in.sort(sideOrder((connector) => connector.source));
+      side.out.forEach((connector, index) => {
+        connector.startY = box.y + (box.height * (index + 1)) / (side.out.length + 1);
+      });
+      side.in.forEach((connector, index) => {
+        connector.endY = box.y + (box.height * (index + 1)) / (side.in.length + 1);
+      });
+    });
+    // Each routed connector has its own vertical track in the gap beside its
+    // source and beside its target; the tracks nearest a box serve its
+    // highest return arcs and its lowest skipping lines, so the short
+    // horizontal runs onto the tracks do not cross other tracks.
+    const routed = [...returns, ...skips];
+    const byStart = (direction) => (first, second) => direction * (first.startY - second.startY);
+    const byEnd = (direction) => (first, second) => direction * (first.endY - second.endY);
+    columns.forEach((ids, column) => {
+      const from = (route) => routed.filter((connector) =>
+        connector.route === route && depth.get(connector.source) === column);
+      const into = (route) => routed.filter((connector) =>
+        connector.route === route && depth.get(connector.target) === column);
+      [...from("return").sort(byStart(1)), ...from("skip").sort(byStart(-1))]
+        .forEach((connector, index) => {
+          connector.leaveX = columnX[column] + KEY_GRAPH_NODE_WIDTH + KEY_GRAPH_TRACK_MARGIN +
+            index * KEY_GRAPH_TRACK_GAP;
+        });
+      [...into("return").sort(byEnd(1)), ...into("skip").sort(byEnd(-1))]
+        .forEach((connector, index) => {
+          connector.enterX = columnX[column] - KEY_GRAPH_TRACK_MARGIN -
+            index * KEY_GRAPH_TRACK_GAP;
+        });
+    });
+
     const svg = keyGraphSvgElement("svg", {
       class: "key-graph-svg",
       "aria-hidden": "true",
@@ -5498,67 +5695,55 @@
       defs.append(marker);
     });
     svg.append(defs);
-    pairs.forEach((pair) => {
-      const source = positions.get(pair.source);
-      const target = positions.get(pair.target);
-      const colour = pair.writable ? "warning" : pair.keyEdges > 0 ? "rail" : "muted";
-      const style = pair.keyEdges === 0 ? "dashed" : pair.keyEdges === 1 ? "solid" : "double";
-      const loop = pair.source === pair.target;
-      const shape = loop ? "loop"
-        : backPairs.has(keyGraphPairKey(pair.source, pair.target)) ? "return" : "forward";
+    connectors.forEach((connector) => {
+      const source = positions.get(connector.source);
+      const target = positions.get(connector.target);
+      const right = source.x + KEY_GRAPH_NODE_WIDTH;
+      let route;
+      if (connector.route === "loop") {
+        const top = source.y;
+        route = {curve: true, points: [
+          [right - 56, top],
+          [right - 56, top - KEY_GRAPH_LOOP_HEIGHT],
+          [right - 14, top - KEY_GRAPH_LOOP_HEIGHT],
+          [right - 14, top],
+        ]};
+      } else if (connector.route === "curve") {
+        const reach = (target.x - right) / 2;
+        route = {curve: true, points: [
+          [right, connector.startY],
+          [right + reach, connector.startY],
+          [target.x - reach, connector.endY],
+          [target.x, connector.endY],
+        ]};
+      } else {
+        const lane = laneY(connector);
+        route = {curve: false, points: [
+          [right, connector.startY],
+          [connector.leaveX, connector.startY],
+          [connector.leaveX, lane],
+          [connector.enterX, lane],
+          [connector.enterX, connector.endY],
+          [target.x, connector.endY],
+        ]};
+      }
       const group = keyGraphSvgElement("g", {
         class: "key-graph-edge",
-        "data-key-graph-source": pair.source,
-        "data-key-graph-target": pair.target,
-        "data-key-graph-colour": colour,
-        "data-key-graph-style": style,
-        "data-key-graph-shape": shape,
+        "data-key-graph-source": connector.source,
+        "data-key-graph-target": connector.target,
+        "data-key-graph-colour": connector.colour,
+        "data-key-graph-style": connector.style,
+        "data-key-graph-shape": connector.shape,
       });
-      let points;
-      if (shape === "loop") {
-        const right = source.x + KEY_GRAPH_NODE_WIDTH;
-        points = [
-          [right, source.y + 14],
-          [right + 60, source.y - 24],
-          [right + 60, source.y + KEY_GRAPH_NODE_HEIGHT + 24],
-          [right, source.y + 32],
-        ];
-      } else if (shape === "return") {
-        const startX = source.x + KEY_GRAPH_NODE_WIDTH / 2;
-        const endX = target.x + KEY_GRAPH_NODE_WIDTH / 2;
-        points = [
-          [startX, source.y],
-          [startX, KEY_GRAPH_ARC_Y],
-          [endX, KEY_GRAPH_ARC_Y],
-          [endX, target.y],
-        ];
-      } else {
-        const start = [
-          source.x + KEY_GRAPH_NODE_WIDTH,
-          source.y + KEY_GRAPH_NODE_HEIGHT / 2,
-        ];
-        const end = [
-          target.x,
-          target.y + KEY_GRAPH_NODE_HEIGHT / 2,
-        ];
-        points = [
-          start,
-          [start[0] + 90, start[1]],
-          [end[0] - 90, end[1]],
-          end,
-        ];
-      }
       group.append(keyGraphSvgElement("path", {
         class: "key-graph-edge-line",
-        d: keyGraphLinePath(...points),
-        "marker-end": `url(#key-graph-arrow-${colour})`,
+        d: keyGraphRoutePath(route, false),
+        "marker-end": `url(#key-graph-arrow-${connector.colour})`,
       }));
-      if (style === "double") {
+      if (connector.style === "double") {
         group.append(keyGraphSvgElement("path", {
           class: "key-graph-edge-gap",
-          d: keyGraphLinePath(
-            ...points.slice(0, 3),
-            keyGraphShortenedEnd(points[2], points[3])),
+          d: keyGraphRoutePath(route, true),
         }));
       }
       svg.append(group);
@@ -5577,16 +5762,23 @@
         x: position.x,
         y: position.y,
         width: KEY_GRAPH_NODE_WIDTH,
-        height: KEY_GRAPH_NODE_HEIGHT,
+        height: position.height,
         rx: 8,
       }));
       const label = keyGraphSvgElement("text", {
         class: "key-graph-node-label",
-        x: position.x + KEY_GRAPH_NODE_WIDTH / 2,
-        y: position.y + 28,
         "text-anchor": "middle",
       });
-      label.append(document.createTextNode(id));
+      const lines = labels.get(id);
+      const blockTop = position.y + (position.height - lines.length * KEY_GRAPH_LINE_HEIGHT) / 2;
+      lines.forEach((line, index) => {
+        const span = keyGraphSvgElement("tspan", {
+          x: position.x + KEY_GRAPH_NODE_WIDTH / 2,
+          y: blockTop + index * KEY_GRAPH_LINE_HEIGHT + 12,
+        });
+        span.append(document.createTextNode(line));
+        label.append(span);
+      });
       group.append(label);
       svg.append(group);
     });
