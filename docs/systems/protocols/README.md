@@ -23,7 +23,7 @@ README is narrative only.
 
 ## Collaborators
 
-- Used by `catalog`, `checkouts`, `lifecycle-control`, and
+- Used by `catalog`, `checkouts`, `lifecycle-control`, `key-graph`, and
   `application-serving`.
 
 ## Cross-system invariants
