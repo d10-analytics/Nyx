@@ -38,7 +38,9 @@ outstanding prerequisites, with the reason for each.
 Search helps you find work by its title, project, or program—a named group of
 related specifications. Mark finished stages in **Settings** and use
 **Hide terminal rows** to focus on unfinished work. Uncheck it to reveal finished
-rows.
+rows. A `✦` after a project's name means every clone of its repository, found by
+folder name, was clean and synced at the last checkout scan; a missing `✦` is
+not a verdict ([what it can mean](docs/running-nyx.md#read-and-refresh-the-board)).
 
 The **Repositories** view, chosen with the switch in the header, shows the git
 state of your configured checkout folders beside the board: a **Needs

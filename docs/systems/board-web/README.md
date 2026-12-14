@@ -72,6 +72,20 @@ README is narrative only.
   read or counted and an underline for a cached main: the text `nyx checkouts --json` gives and the line's words, searchable
   with the card's other text and rewritten in place on each scan. The text is Nyx's last successful checkout scan, and Nyx rescans
   about every three minutes while a board page is open.
+- Suffixes a column heading with `✦` when a repository of the project is found
+  and every clone of it is clean and synced, with the scan's local time as the
+  marker's accessible name and hover text. A project's repository is each served
+  repository group holding a clone whose folder name equals the project name
+  exactly, and every clone of those groups counts. A clone passes when it is not
+  bare, is free or assigned, has no linked worktree, index lock or stash, has no
+  local branch but the default, and its local default branch has the name and
+  commit a live remote check reported. No column is marked while the document
+  shows something unknown that could hide a clone of any project: a configured
+  folder that is not `ok`, an `unrepresentable_path` diagnostic, or an
+  unreadable clone with no remote. The board derives the marker from the served
+  document alone, redraws it on every render and updates it in place on each
+  scan; it does not enter search, sorting or column selection, and no other view
+  shows it.
 - Shows a line only while the served document was scanned under the configuration
   the board displays, so a board settings save on the same page hides every line
   until that save's own checkouts read answers with a scan of the new settings,
