@@ -1007,7 +1007,7 @@ body.panel-collapsed #work-item-panel-toggle {
 .cell.filtered-empty .empty { display: none; }
 
 @media (max-width: 700px) {
-  .toolbar { gap: .6rem; padding: .5rem 1rem; }
+  .toolbar { gap: .4rem; padding: .5rem 1rem; }
   .toolbar-actions, .toolbar-actions .controls { display: contents; }
   .brand-logo { width: 48px; height: 48px; }
   .brand-name { font-size: 1.8rem; }
@@ -1060,6 +1060,13 @@ body.panel-collapsed #work-item-panel-toggle {
   .stage-completed { margin-left: 0; }
   .checkout-folders-item { align-items: flex-start; }
   .checkout-folders-actions button { flex: 1 1 auto; }
+}
+
+/* Between the two toolbar breakpoints the flattened bar shares its width
+   between the view switch and the search field, so the field flexes instead
+   of forcing an extra row. */
+@media (min-width: 521px) and (max-width: 700px) {
+  #filter { flex: 1 1 3rem; min-width: 0; }
 }
 
 /* Below this width the view switch costs a whole toolbar row, and the sticky
