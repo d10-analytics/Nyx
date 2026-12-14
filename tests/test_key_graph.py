@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,6 +25,26 @@ from nyx import catalog, key_graph, server
 from nyx.models import MAX_TEXT_UNITS
 
 MAX_OUTPUT_BYTES = catalog.MAX_OUTPUT_BYTES
+REPOSITORY_ROOT = Path(__file__).parents[1].resolve()
+FORMAT_DOCUMENT = REPOSITORY_ROOT / "docs" / "deploy-key-graph-format.md"
+GUIDE_DOCUMENT = REPOSITORY_ROOT / "docs" / "running-nyx.md"
+README_DOCUMENT = REPOSITORY_ROOT / "README.md"
+_VERSION_ONE_FIELDS = (
+    "directed",
+    "multigraph",
+    "graph",
+    "format",
+    "version",
+    "collected_at",
+    "nodes",
+    "id",
+    "kind",
+    "edges",
+    "source",
+    "target",
+    "key",
+    *KEY_EDGE_FIELDS,
+)
 
 
 @pytest.fixture
@@ -1005,3 +1026,113 @@ def test_key_graph_route_reads_a_replaced_file_again(
             "path": str(graph_path(served_state_home)),
             "graph": second,
         }
+
+
+def _home_path_markers() -> tuple[str, ...]:
+    """Absolute account home path markers, assembled so this source holds none."""
+    return (
+        "/".join(("", "home", "")),
+        "/".join(("", "Users", "")),
+        "\\".join(("C:", "Users")),
+    )
+
+
+def _normalized(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def _document_section(document: str, heading: str) -> str:
+    assert heading in document, heading
+    return document.split(heading, 1)[1].split("\n## ", 1)[0]
+
+
+def test_format_document_example_is_ready(state_home: Path) -> None:
+    document = FORMAT_DOCUMENT.read_text(encoding="utf-8")
+    assert document.count("```") == 2
+    examples = re.findall(r"^```json\n(.*?)^```", document, re.MULTILINE | re.DOTALL)
+    assert len(examples) == 1
+    example = examples[0]
+    payload = json.loads(example)
+    assert any(node["kind"] == "unknown" for node in payload["nodes"])
+    assert {"key", "secret_only"} <= {edge["kind"] for edge in payload["edges"]}
+    path = graph_path(state_home)
+    path.parent.mkdir(parents=True)
+    path.write_text(example, encoding="utf-8")
+
+    outcome = key_graph.read_key_graph()
+
+    assert outcome == {
+        "state": "ready",
+        "path": str(path),
+        "graph": payload,
+    }
+
+
+def test_format_document_names_fields_links_rule_states_and_no_home_path() -> None:
+    document = FORMAT_DOCUMENT.read_text(encoding="utf-8")
+    for field in _VERSION_ONE_FIELDS:
+        assert f"`{field}`" in document, field
+    for fragment in (
+        "`deploy-key-graph`",
+        "`links`",
+        "`edges`",
+        'edges="edges"',
+        "networkx",
+        "`absent`",
+        "`unreadable`",
+        "`invalid`",
+        "`unsupported`",
+        "`ready`",
+        "YYYY-MM-DDTHH:MM:SSZ",
+        "$XDG_STATE_HOME/deploy-key-graph/graph.json",
+        "~/.local/state/deploy-key-graph/graph.json",
+    ):
+        assert fragment in document, fragment
+    for marker in _home_path_markers():
+        assert marker not in document, marker
+
+
+def test_guide_readme_and_capture_document_the_deploy_keys_view() -> None:
+    guide = GUIDE_DOCUMENT.read_text(encoding="utf-8")
+    readme = README_DOCUMENT.read_text(encoding="utf-8")
+    guide_section = _document_section(guide, "## Use the Deploy keys view")
+    normalized_section = _normalized(guide_section)
+    assert (
+        guide.index("## Use the Repositories view")
+        < guide.index("## Use the Deploy keys view")
+        < guide.index("## Capture and review the fictional example")
+    )
+    assert "$XDG_STATE_HOME/deploy-key-graph/graph.json" in guide_section
+    assert "~/.local/state/deploy-key-graph/graph.json" in guide_section
+    assert "](deploy-key-graph-format.md)" in guide_section
+    assert "**Board**, **Repositories** and **Deploy keys**" in normalized_section
+    for state in ("absent", "unreadable", "invalid", "unsupported", "ready"):
+        assert f"`{state}`" in guide_section, state
+    for marker in ("legend", "against the current time", "**Search**", "hidden"):
+        assert marker in normalized_section, marker
+    repositories_section = _normalized(
+        _document_section(guide, "## Use the Repositories view")
+    )
+    assert "**Board**, **Repositories** and **Deploy keys** switch" in repositories_section
+
+    documentation = _document_section(readme, "## Documentation")
+    assert "docs/deploy-key-graph-format.md" in documentation
+    assert "docs/running-nyx.md#use-the-deploy-keys-view" in documentation
+    assert "**Deploy keys**" in _normalized(readme)
+
+    assert "read the deploy-key file's contents and path" in _normalized(readme)
+    for heading in ("### Desktop limits", "## If something looks wrong"):
+        section = _normalized(_document_section(guide, heading))
+        assert "read the deploy-key file's contents and path" in section, heading
+
+    capture = _normalized(
+        _document_section(guide, "## Capture and review the fictional example")
+    )
+    isolation = capture.split("Stop the owner's Nyx instance", 1)[0]
+    assert "`XDG_STATE_HOME`" in isolation
+    assert "inside that home" in isolation
+    description = capture.split("The first image is", 1)[1]
+    assert (
+        "Each of the four images shows the **Board**, **Repositories** and "
+        "**Deploy keys** switch"
+    ) in description
