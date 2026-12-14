@@ -204,7 +204,7 @@ button { cursor: pointer; background: var(--surface); color: var(--heading); fon
   padding: 1.5rem 2rem 1rem;
 }
 /* The grid and flex display rules would otherwise win over [hidden]. */
-#board[hidden], #checkouts[hidden] { display: none; }
+#board[hidden], #checkouts[hidden], #key-graph[hidden] { display: none; }
 /* A refresh never moves the page: without this, a line that changes above
    the reader's place (the status row wrapping, say) would make the browser
    shift the scroll position to follow whatever it chose as the anchor. */
@@ -531,6 +531,56 @@ button { cursor: pointer; background: var(--surface); color: var(--heading); fon
   font-size: .75rem;
   white-space: nowrap;
 }
+#key-graph {
+  min-height: 70vh;
+  max-width: 100vw;
+  padding: 1.5rem 2rem 1rem;
+  color: var(--text);
+  overflow-anchor: none;
+}
+#key-graph h1 {
+  margin: 0 0 1rem;
+  color: var(--heading);
+  font-size: 1.5rem;
+}
+.key-graph-collected { margin: .3rem 0 1rem; font-size: 1.1rem; }
+.key-graph-panel {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  background: var(--surface);
+  overflow-x: auto;
+}
+.key-graph-state h2 {
+  margin: 0 0 .5rem;
+  color: var(--heading);
+  font-size: 1.1rem;
+}
+.key-graph-state p { margin: .3rem 0; }
+.key-graph-error { border-color: var(--state-failed); }
+.key-graph-error h2 { color: var(--state-failed); }
+.key-graph-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+.key-graph-muted { color: var(--muted); }
+.key-graph-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.key-graph-table th,
+.key-graph-table td {
+  padding: .45rem .5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.key-graph-table thead th { color: var(--muted); white-space: nowrap; }
+.key-graph-table tbody tr:last-child td { border-bottom: 0; }
+.key-graph-access[data-access="write"] { color: var(--warning); font-weight: 700; }
+.key-graph-age { font-variant-numeric: tabular-nums; }
+.key-graph-secret-only { color: var(--muted); }
+.key-graph-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .board-empty { grid-column: 1 / -1; }
 .board-issues {
   grid-column: 1 / -1;
@@ -899,6 +949,7 @@ body.panel-collapsed #work-item-panel-toggle {
   .brand-name { font-size: 1.8rem; }
   #board { padding-left: 1rem; padding-right: 1rem; }
   #checkouts { padding-left: 1rem; padding-right: 1rem; }
+  #key-graph { padding-left: 1rem; padding-right: 1rem; }
   /* An open panel lies over a narrow board rather than squeezing it. */
   body.panel-open { --panel-space: 2.6rem; }
   body.panel-open .work-item-panel { width: min(22rem, 88vw); box-shadow: .4rem 0 1rem var(--shadow); }

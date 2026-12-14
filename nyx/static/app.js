@@ -39,6 +39,7 @@
   const CHANGE_MARK_MS = 4000;
   const CATALOG_ROUTE = "/api/catalog";
   const CHECKOUTS_ROUTE = "/api/checkouts";
+  const KEY_GRAPH_ROUTE = "/api/key-graph";
   // The card reads the checkout facts document at exactly this schema, and the
   // digest covers every top-level key except the digest and its observation
   // instant, so a document the collector wrote authenticates unchanged.
@@ -63,6 +64,7 @@
   const CHECKOUT_SETTINGS_ROUTE = "/api/checkout-settings";
   const VIEW_BOARD = "board";
   const VIEW_CHECKOUTS = "checkouts";
+  const VIEW_KEYS = "keys";
   const COMPACT_STORAGE_KEY = "spec-tracker-compact-view";
   // The terminal-row preference mirrors the compact-view preference: it is a
   // browser-local display choice applied to the catalog already fetched.  It
@@ -459,6 +461,7 @@
   const board = document.querySelector("#board");
   const toolbar = document.querySelector(".toolbar");
   const filter = document.querySelector("#filter");
+  const filterLabel = document.querySelector('label[for="filter"]');
   const compactControl = document.querySelector("#compact-view");
   const terminalControl = document.querySelector("#hide-terminal-rows");
   const deselectControl = document.querySelector("#deselect-on-empty-click");
@@ -466,6 +469,9 @@
   const quietCheckoutsLabel = quietCheckoutsControl.closest("label");
   const viewBoardButton = document.querySelector("#view-board");
   const viewCheckoutsButton = document.querySelector("#view-checkouts");
+  const viewKeysButton = document.querySelector("#view-keys");
+  const keyGraphView = document.querySelector("#key-graph");
+  const keyGraphBody = document.querySelector("#key-graph-body");
   const checkoutsView = document.querySelector("#checkouts");
   const checkoutsStatusLine = document.querySelector("#checkouts-status-line");
   const checkoutsBody = document.querySelector("#checkouts-body");
@@ -579,6 +585,11 @@
   // to the issues panel, and every settled outcome rewrites the cards' lines.
   let checkoutsOutcome = {state: "idle", envelope: null, failure: null};
   let checkoutsBusy = false;
+  // The last settled key-graph answer, the one in-flight guard, and the graph
+  // document the view currently draws (null when an error state is shown).
+  let keyGraphOutcome = null;
+  let keyGraphBusy = false;
+  let renderedKeyGraph = null;
   // The Code Status line of each rendered card, and the entry it was rendered
   // from, so the in-place update rewrites exactly the line and the search text.
   let cardCodeStatus = new Map();
@@ -1509,10 +1520,10 @@
 
   // What a redraw must hand back to the reader: the card the window position is
   // held to (the focused card, else the selected one), the focus it holds, and
-  // the window scroll.  Nothing is kept while the checkouts view is shown, whose
+  // the window scroll.  Nothing is kept while another view is shown, whose
   // own rows stay put and whose scroll and focus an install must not touch.
   function captureReaderPlace() {
-    if (shownView === VIEW_CHECKOUTS) return null;
+    if (shownView !== VIEW_BOARD) return null;
     const active = document.activeElement;
     const place = {
       scrollX: window.scrollX,
@@ -1698,6 +1709,9 @@
   }
 
   function applyFilter() {
+    // The Deploy keys view hides the shared search; its query is kept for the
+    // views that show it.
+    if (shownView === VIEW_KEYS) return;
     const query = filter.value.trim().toLowerCase();
     // The one query applies to the shown view: a checkouts group stays while
     // its served names, branches or work items match, and is hidden otherwise.
@@ -2460,7 +2474,9 @@
     shownView = VIEW_BOARD;
     try {
       const value = window.localStorage.getItem(VIEW_STORAGE_KEY);
-      if (value === VIEW_BOARD || value === VIEW_CHECKOUTS) shownView = value;
+      if (value === VIEW_BOARD || value === VIEW_CHECKOUTS || value === VIEW_KEYS) {
+        shownView = value;
+      }
     } catch (_) {
       // Board is the safe fallback when browser storage is unavailable.
     }
@@ -2470,18 +2486,24 @@
     viewBoardButton.textContent = "Board";
     viewBoardButton.setAttribute("aria-pressed", String(shownView === VIEW_BOARD));
     viewCheckoutsButton.setAttribute("aria-pressed", String(shownView === VIEW_CHECKOUTS));
+    viewKeysButton.setAttribute("aria-pressed", String(shownView === VIEW_KEYS));
   }
 
   // Exactly one view is shown.  Switching keeps focus on the pressed switch
-  // button and requests nothing: the catalog is installed whichever view is
-  // shown, so the board is current when it returns.
+  // button.  Entering Deploy keys reads its file; the catalog and checkouts
+  // reads keep their own schedule in every view.
   function applyView() {
     const checkoutsShown = shownView === VIEW_CHECKOUTS;
-    board.hidden = checkoutsShown;
+    const keysShown = shownView === VIEW_KEYS;
+    board.hidden = checkoutsShown || keysShown;
     checkoutsView.hidden = !checkoutsShown;
-    compactControl.closest("label").hidden = checkoutsShown;
-    terminalControl.closest("label").hidden = checkoutsShown;
+    keyGraphView.hidden = !keysShown;
+    compactControl.closest("label").hidden = checkoutsShown || keysShown;
+    terminalControl.closest("label").hidden = checkoutsShown || keysShown;
     quietCheckoutsLabel.hidden = !checkoutsShown;
+    // The search is hidden in Deploy keys and its query is never cleared.
+    filter.hidden = keysShown;
+    filterLabel.hidden = keysShown;
     filter.placeholder = checkoutsShown
       ? "Find a repository, checkout, branch, or work item…"
       : "Find a work item, project, or program…";
@@ -2491,11 +2513,17 @@
     // the sticky heads below it follow at once rather than a frame later, when
     // a caller such as Show on board has already measured them.
     syncToolbarHeight();
-    // The shown view applies the shared query; switching views re-runs it.  The
-    // checkouts view also draws the latest outcome, which its settles skipped
-    // while the board was shown.
-    if (checkoutsShown) renderCheckouts();
-    else applyFilter();
+    // The board and Repositories apply the shared query; switching views re-runs
+    // it.  The other views also draw their latest outcomes, which their settles
+    // skipped while they were hidden.
+    if (checkoutsShown) {
+      renderCheckouts();
+    } else if (keysShown) {
+      renderKeyGraph();
+      requestKeyGraph();
+    } else {
+      applyFilter();
+    }
   }
 
   function syncToolbarHeight() {
@@ -5119,6 +5147,198 @@
     if (shownView === VIEW_CHECKOUTS) restoreCheckoutsFocus(focus);
   }
 
+  // ---------------------------------------------------------------------
+  // The Deploy keys view: the served read outcome, its states and edge table
+  // ---------------------------------------------------------------------
+
+  // The table columns, in the order the file's edges read.
+  const KEY_GRAPH_COLUMNS = [
+    "Repository read", "Read by", "Key title", "Access", "Added",
+    "Last used (as of collection)", "Reader known from", "Secret in",
+  ];
+
+  // A timestamp rendered as the local date the rest of the page shows.
+  function keyGraphDateHtml(value) {
+    const date = utcDate(value);
+    if (date === null) return text(String(value));
+    return `<time datetime="${text(String(value))}">${text(localDateKey(date))}</time>`;
+  }
+
+  // Every age the view shows carries its timestamp, so an in-place refresh
+  // recomputes it against the page's current time without touching its cell.
+  function keyGraphAgeHtml(value) {
+    return `<span class="key-graph-age" data-key-graph-age ` +
+      `data-key-graph-age-at="${text(String(value))}">` +
+      `${text(ageWords(value, Date.now()))}</span>`;
+  }
+
+  function keyGraphMomentHtml(value) {
+    return `${keyGraphDateHtml(value)} (${keyGraphAgeHtml(value)} ago)`;
+  }
+
+  function keyGraphCollectedHtml(graphDoc) {
+    const collectedAt = graphDoc.graph.collected_at;
+    return `<p class="key-graph-collected">Collected ${keyGraphDateHtml(collectedAt)}, ` +
+      `${keyGraphAgeHtml(collectedAt)} ago</p>`;
+  }
+
+  // The reader basis wording: the served code stays stable, this is its text.
+  function keyGraphBasisWords(basis) {
+    if (basis === null) return "Unknown";
+    if (basis === "title+secret") return "title and secret";
+    if (basis === "secret") return "secret";
+    return String(basis);
+  }
+
+  // The title may be empty, so its cell keeps the empty string instead of
+  // turning it into the page's unknown placeholder.
+  function keyGraphCellText(value) {
+    if (value === null || value === undefined || value === "") return "";
+    return text(String(value));
+  }
+
+  function keyGraphRowHtml(edge) {
+    const source = text(edge.source);
+    const target = text(edge.target);
+    if (edge.kind === "secret_only") {
+      return `<tr class="key-graph-row" data-key-graph-kind="secret_only">` +
+        `<td>${source}</td><td>${target}</td>` +
+        `<td><span class="key-graph-secret-only">Secret with no matching key</span> ` +
+        `<span class="key-graph-key">${text(edge.key)}</span></td>` +
+        `<td>${dashHtml()}</td><td>${dashHtml()}</td><td>${dashHtml()}</td>` +
+        `<td>${dashHtml()}</td><td>${dashHtml()}</td></tr>`;
+    }
+    const readOnly = edge.read_only;
+    return `<tr class="key-graph-row" data-key-graph-kind="key">` +
+      `<td>${source}</td><td>${target}</td>` +
+      `<td>${keyGraphCellText(edge.title)}</td>` +
+      `<td><span class="key-graph-access" data-access="${readOnly ? "read" : "write"}">` +
+      `${readOnly ? "Read only" : "Read and write"}</span></td>` +
+      `<td>${keyGraphMomentHtml(edge.created_at)}</td>` +
+      `<td>${edge.last_used === null ? "Never" : keyGraphMomentHtml(edge.last_used)}</td>` +
+      `<td>${text(keyGraphBasisWords(edge.reader_basis))}</td>` +
+      `<td>${edge.secret_stores.length === 0 ? dashHtml() : text(edge.secret_stores.join(", "))}</td>` +
+      `</tr>`;
+  }
+
+  function keyGraphTableHtml(graphDoc) {
+    const head = KEY_GRAPH_COLUMNS.map((column) =>
+      `<th scope="col" role="columnheader">${text(column)}</th>`).join("");
+    const rows = graphDoc.edges.map((edge) => keyGraphRowHtml(edge)).join("");
+    return `<table class="key-graph-table" role="table">` +
+      `<thead role="rowgroup"><tr role="row">${head}</tr></thead>` +
+      `<tbody role="rowgroup">${rows}</tbody></table>`;
+  }
+
+  function keyGraphReadyHtml(graphDoc) {
+    if (graphDoc.edges.length === 0) {
+      const collectedAt = graphDoc.graph.collected_at;
+      return keyGraphCollectedHtml(graphDoc) +
+        `<section class="key-graph-panel key-graph-state">` +
+        `<h2>No deploy keys or secrets</h2>` +
+        `<p>There are no deploy keys or secrets in this file as of the collection of ` +
+        `${keyGraphDateHtml(collectedAt)}.</p></section>`;
+    }
+    return keyGraphCollectedHtml(graphDoc) +
+      `<section class="key-graph-panel key-graph-table-panel">` +
+      `${keyGraphTableHtml(graphDoc)}</section>`;
+  }
+
+  function keyGraphPathHtml(path) {
+    return `<p>Nyx looked here:</p><p><code class="key-graph-path">${text(path)}</code></p>`;
+  }
+
+  function keyGraphStateHtml(outcome) {
+    if (outcome.state === "absent") {
+      return `<section class="key-graph-panel key-graph-state">` +
+        `<h2>No deploy-key file</h2>` +
+        keyGraphPathHtml(outcome.path) +
+        `<p class="key-graph-muted">Any tool can produce this file. ` +
+        `The format is described in the key-graph system documentation ` +
+        `(<code>docs/systems/key-graph/README.md</code>).</p></section>`;
+    }
+    if (outcome.state === "unreadable" || outcome.state === "invalid" ||
+        outcome.state === "unsupported") {
+      const detail = outcome.state === "unsupported"
+        ? `The file version is unsupported: version ${text(String(outcome.version))}. ` +
+          `Nyx reads version 1.`
+        : outcome.state === "unreadable"
+        ? `The file is unreadable: ${text(outcome.reason)}`
+        : `The file is invalid: ${text(outcome.reason)}`;
+      return `<section class="key-graph-panel key-graph-state key-graph-error">` +
+        `<h2>This file cannot be shown</h2>` +
+        `<p>${detail}</p>` +
+        `<p>Checked path: <code class="key-graph-path">${text(outcome.path)}</code></p>` +
+        `</section>`;
+    }
+    return `<section class="key-graph-panel key-graph-state key-graph-error">` +
+      `<h2>Nyx could not read the deploy-key state</h2>` +
+      `<p>The next check reads the file again.</p></section>`;
+  }
+
+  function updateKeyGraphAges() {
+    const now = Date.now();
+    keyGraphBody.querySelectorAll("[data-key-graph-age]").forEach((element) => {
+      element.textContent = ageWords(element.getAttribute("data-key-graph-age-at"), now);
+    });
+  }
+
+  function sameKeyGraph(first, second) {
+    return JSON.stringify(first) === JSON.stringify(second);
+  }
+
+  function renderKeyGraph() {
+    if (keyGraphOutcome === null) return;
+    const outcome = keyGraphOutcome;
+    if (outcome.state === "ready" && renderedKeyGraph !== null &&
+        sameKeyGraph(outcome.graph, renderedKeyGraph)) {
+      updateKeyGraphAges();
+      return;
+    }
+    if (outcome.state === "ready") {
+      renderedKeyGraph = outcome.graph;
+      keyGraphBody.innerHTML = keyGraphReadyHtml(outcome.graph);
+      return;
+    }
+    renderedKeyGraph = null;
+    keyGraphBody.innerHTML = keyGraphStateHtml(outcome);
+  }
+
+  // One key-graph read at most is in flight, and only while the view is shown:
+  // a tick or return that finds one running sends none.
+  function requestKeyGraph() {
+    if (keyGraphBusy || shownView !== VIEW_KEYS) return;
+    keyGraphBusy = true;
+    fetch(KEY_GRAPH_ROUTE, {cache: "no-store"})
+      .then(async (response) => {
+        if (!response.ok) return {state: "unavailable"};
+        let payload = null;
+        try {
+          payload = JSON.parse(await response.text());
+        } catch (_) {
+          return {state: "unavailable"};
+        }
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+          return {state: "unavailable"};
+        }
+        if (!["absent", "unreadable", "invalid", "unsupported", "ready"]
+          .includes(payload.state) || typeof payload.path !== "string") {
+          return {state: "unavailable"};
+        }
+        if (payload.state === "ready" &&
+            (!payload.graph || typeof payload.graph !== "object")) {
+          return {state: "unavailable"};
+        }
+        return payload;
+      })
+      .catch(() => ({state: "unavailable"}))
+      .then((outcome) => {
+        keyGraphBusy = false;
+        keyGraphOutcome = outcome;
+        if (shownView === VIEW_KEYS) renderKeyGraph();
+      });
+  }
+
   // Show one work item on the board: the selection moves to it and is never
   // toggled off, and a search that hides its card is cleared first.  The button
   // is drawn only beside a card the board shows, so the path is one of them.
@@ -5438,6 +5658,9 @@
   viewCheckoutsButton.addEventListener("click", () => {
     if (shownView !== VIEW_CHECKOUTS) setShownView(VIEW_CHECKOUTS);
   });
+  viewKeysButton.addEventListener("click", () => {
+    if (shownView !== VIEW_KEYS) setShownView(VIEW_KEYS);
+  });
   stageOrderList.addEventListener("click", (event) => {
     if (settingsBusy && event.target.closest(".stage-completed-toggle")) {
       event.preventDefault();
@@ -5560,6 +5783,7 @@
   function checkNow() {
     request("poll");
     requestCheckouts();
+    requestKeyGraph();
   }
   window.setInterval(checkNow, POLL_INTERVAL);
   document.addEventListener("visibilitychange", () => {

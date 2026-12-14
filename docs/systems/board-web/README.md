@@ -153,6 +153,24 @@ README is narrative only.
   setting. A folder save in the **Settings** panel installs a fresh catalog and
   asks for a checkouts read at once. When a read is already in flight, the next
   tick shows the new folders.
+- Shows the Deploy keys view beside the board, chosen with the same header
+  switch, which remembers the choice as the other view preferences do. The
+  switch offers **Deploy keys** in every state, also when no deploy-key file
+  exists. The view reads the local deploy-key graph file through
+  `application-serving`'s `GET /api/key-graph` route. It requests the file only
+  while it is shown: on showing, on each ten-second check, and on window focus
+  or return. One request is in flight at a time. While another view is shown,
+  the page sends no key-graph request. The search field, the board-only controls
+  and the work item panel are hidden, and they return with the other views.
+  The view states each read outcome as text, with the checked path where it
+  applies. It never shows a stale graph for a broken file. A ready file shows
+  the collection date and its age, and a table of one edge per row in file
+  order. The columns are Repository read, Read by, Key title, Access, Added,
+  Last used (as of collection), Reader known from and Secret in. An unchanged
+  ready answer refreshes only the collection line and the age texts in place.
+  The table stays, so a text selection survives. Any other answer redraws. The
+  view shows the file's values verbatim, and no age changes a row's colour or
+  adds a warning.
 
 ## Outside this boundary
 
