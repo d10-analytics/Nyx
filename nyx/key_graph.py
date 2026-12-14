@@ -14,7 +14,8 @@ absolute ``path``.  ``absent`` reports a missing file.  ``unreadable`` carries
 a ``reason`` for an OS error, a path that is not a regular file after following
 links, or a file over ``MAX_OUTPUT_BYTES``.  ``invalid`` carries a ``reason``
 that names the first failing place.  ``unsupported`` carries the file's integer
-``version``.  ``ready`` carries ``graph``, holding only the version 1 fields.
+``version`` and its exact decimal ``version_text``.  ``ready`` carries
+``graph``, holding only the version 1 fields.
 """
 
 from __future__ import annotations
@@ -242,7 +243,12 @@ def _validate_payload(path: Path, payload: bytes) -> dict[str, Any]:
             "reason": _bounded_reason(str(error)),
         }
     except _Unsupported as error:
-        return {"state": "unsupported", "path": str(path), "version": error.version}
+        return {
+            "state": "unsupported",
+            "path": str(path),
+            "version": error.version,
+            "version_text": str(error.version),
+        }
     return {"state": "ready", "path": str(path), "graph": graph}
 
 

@@ -5820,12 +5820,19 @@
     }
     if (outcome.state === "unreadable" || outcome.state === "invalid" ||
         outcome.state === "unsupported") {
-      const detail = outcome.state === "unsupported"
-        ? `The file version is unsupported: version ${text(String(outcome.version))}. ` +
-          `Nyx reads version 1.`
-        : outcome.state === "unreadable"
-        ? `The file is unreadable: ${text(outcome.reason)}`
-        : `The file is invalid: ${text(outcome.reason)}`;
+      let detail;
+      if (outcome.state === "unsupported") {
+        const version = typeof outcome.version_text === "string" &&
+          outcome.version_text !== ""
+          ? outcome.version_text
+          : String(outcome.version);
+        detail = `The file version is unsupported: version ${text(version)}. ` +
+          `Nyx reads version 1.`;
+      } else if (outcome.state === "unreadable") {
+        detail = `The file is unreadable: ${text(outcome.reason)}`;
+      } else {
+        detail = `The file is invalid: ${text(outcome.reason)}`;
+      }
       return `<section class="key-graph-panel key-graph-state key-graph-error">` +
         `<h2>This file cannot be shown</h2>` +
         `<p>${detail}</p>` +
@@ -5837,10 +5844,18 @@
       `<p>The next check reads the file again.</p></section>`;
   }
 
+  // Each age span keeps its one text node.  Updating the node's data leaves a
+  // selection inside the age text in place, and an unchanged age mutates nothing.
   function updateKeyGraphAges() {
     const now = Date.now();
     keyGraphBody.querySelectorAll("[data-key-graph-age]").forEach((element) => {
-      element.textContent = ageWords(element.getAttribute("data-key-graph-age-at"), now);
+      const words = ageWords(element.getAttribute("data-key-graph-age-at"), now);
+      const node = element.firstChild;
+      if (node !== null && node === element.lastChild && node.nodeType === Node.TEXT_NODE) {
+        if (node.data !== words) node.data = words;
+        return;
+      }
+      element.textContent = words;
     });
   }
 
