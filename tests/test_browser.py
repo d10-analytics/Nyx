@@ -15670,6 +15670,37 @@ def test_key_graph_view_states_follow_the_served_outcome(
     assert body.locator("table").count() == 0
     assert body.locator(".key-graph-collected").count() == 0
 
+    huge_version = graph_document()
+    huge_version["graph"]["version"] = 9007199254740993
+    write_graph(tmp_path, huge_version)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 9007199254740993" in shown
+    assert "9007199254740992" not in shown
+    assert str(path) in shown
+    assert body.locator("table").count() == 0
+    assert body.locator(".key-graph-collected").count() == 0
+
+    def answer_without_version_text(route):
+        route.fulfill(
+            status=200,
+            body=json.dumps({
+                "state": "unsupported",
+                "path": str(path),
+                "version": 7,
+            }),
+            content_type="application/json",
+        )
+
+    page.route("**/api/key-graph", answer_without_version_text)
+    tick()
+    playwright.expect(body.locator("h2")).to_have_text("This file cannot be shown")
+    shown = body.inner_text()
+    assert "version 7" in shown
+    assert str(path) in shown
+    page.unroute("**/api/key-graph")
+
     empty = graph_document()
     empty["edges"] = []
     write_graph(tmp_path, empty)
@@ -15890,6 +15921,39 @@ def test_key_graph_table_cells_and_in_place_refresh(open_page, monkeypatch, tmp_
         "rowConnected": True,
         "titleConnected": True,
         "selection": doc["edges"][0]["title"],
+    }
+
+    selected_age = page.evaluate("""() => {
+      const age = document.querySelector('#key-graph .key-graph-collected .key-graph-age');
+      const range = document.createRange();
+      range.selectNodeContents(age);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      window.__keyGraphAge = {span: age, node: age.firstChild};
+      return {text: selection.toString(), nodeType: age.firstChild.nodeType};
+    }""")
+    assert selected_age == {"text": "6 min", "nodeType": 3}
+    before = key_graph_client_state(page)
+    page.clock.fast_forward(POLL_INTERVAL_MS)
+    key_graph_wait_responses(
+        page,
+        before["catalog"] + 1,
+        before["checkouts"] + 1,
+        before["keyGraph"] + 1,
+    )
+    age_state = page.evaluate("""() => ({
+      selected: window.getSelection().toString(),
+      sameSpan: window.__keyGraphAge.span ===
+        document.querySelector('#key-graph .key-graph-collected .key-graph-age'),
+      sameTextNode: window.__keyGraphAge.node === window.__keyGraphAge.span.firstChild,
+      ageText: window.__keyGraphAge.span.textContent,
+    })""")
+    assert age_state == {
+        "selected": "6 min",
+        "sameSpan": True,
+        "sameTextNode": True,
+        "ageText": "6 min",
     }
 
     changed = copy.deepcopy(doc)

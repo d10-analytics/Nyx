@@ -791,6 +791,23 @@ def test_unsupported_version_is_reported_before_version_one_rules(
         "state": "unsupported",
         "path": str(graph_path(state_home)),
         "version": version,
+        "version_text": str(version),
+    }
+
+
+def test_unsupported_version_keeps_exact_decimal_text(state_home: Path) -> None:
+    version = 9007199254740993
+    document = graph_document()
+    document["graph"]["version"] = version
+    write_graph(state_home, document)
+
+    outcome = key_graph.read_key_graph()
+
+    assert outcome == {
+        "state": "unsupported",
+        "path": str(graph_path(state_home)),
+        "version": 9007199254740993,
+        "version_text": "9007199254740993",
     }
 
 
@@ -950,6 +967,7 @@ def test_key_graph_route_serves_each_read_state_on_every_server(
             "state": "unsupported",
             "path": str(path),
             "version": 2,
+            "version_text": "2",
         }
 
         path.unlink()
