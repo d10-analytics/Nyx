@@ -5254,8 +5254,8 @@
         `<h2>No deploy-key file</h2>` +
         keyGraphPathHtml(outcome.path) +
         `<p class="key-graph-muted">Any tool can produce this file. ` +
-        `The format is described in the key-graph system documentation ` +
-        `(<code>docs/systems/key-graph/README.md</code>).</p></section>`;
+        `The format is described in the deploy-key graph format document ` +
+        `(<code>docs/deploy-key-graph-format.md</code>).</p></section>`;
     }
     if (outcome.state === "unreadable" || outcome.state === "invalid" ||
         outcome.state === "unsupported") {
