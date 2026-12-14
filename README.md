@@ -55,6 +55,14 @@ The view is described in [Use the Repositories
 view](docs/running-nyx.md#use-the-repositories-view), and the section in
 [Change the checkout folders](docs/running-nyx.md#change-the-checkout-folders).
 
+The **Deploy keys** view, chosen with the same switch, reads the local
+deploy-key graph file. It shows which repository reads each key, key ages and
+last use, and secret-only entries. It draws the graph and a legend and lists
+each edge in a table. It never changes the file or contacts GitHub. The view is
+described in [Use the Deploy keys
+view](docs/running-nyx.md#use-the-deploy-keys-view), and the format is in the
+[deploy-key graph format](docs/deploy-key-graph-format.md).
+
 Your plans stay in files you can edit, keep in version control, and use with
 other tools. On Linux, Nyx runs locally as a background service and opens in
 your browser. On Windows and macOS it runs as a self-contained desktop
@@ -218,11 +226,14 @@ Nyx itself does not launch agents or execute the work described by a specificati
 - [Your specification workspace](docs/workspaces.md): create and organize your own work.
 - [Running Nyx](docs/running-nyx.md): start, stop, check status, and configure board settings.
 - [Specification reference](docs/specification-reference.md): metadata, programs, and dependencies.
+- [Use the Deploy keys view](docs/running-nyx.md#use-the-deploy-keys-view): read the local deploy-key graph file.
+- [Deploy-key graph format](docs/deploy-key-graph-format.md): produce the version 1 file that Nyx reads.
 
 Nyx serves the board on the fixed loopback address without caller
 authentication, so other local accounts on the same host can read the catalog
 and workspace path, change board settings, and change the active workspace's
-checkout folders and GitHub lookup. The browser never edits
+checkout folders and GitHub lookup. They can also read the deploy-key file's
+contents and path. The browser never edits
 specification files; shared or remote hosting is not supported.
 
 ## License
