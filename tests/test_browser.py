@@ -15655,7 +15655,7 @@ def test_key_graph_view_states_follow_the_served_outcome(
     shown = body.inner_text()
     assert str(path) in shown
     assert "Any tool can produce this file" in shown
-    assert "docs/systems/key-graph/README.md" in shown
+    assert "docs/deploy-key-graph-format.md" in shown
     assert body.locator("table").count() == 0
     assert body.locator(".key-graph-collected").count() == 0
 
