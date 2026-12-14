@@ -1366,6 +1366,45 @@
       : "";
   }
 
+  // Whether the document holds something unknown that could hide a clone of
+  // any project, so that no column can be called clean.
+  function holdsUnattributedUnknown(document) {
+    return document.folders.some((folder) => folder.status !== "ok") ||
+      document.diagnostics.some((item) => item.code === "unrepresentable_path") ||
+      document.repositories.some((group) => group.remote === null &&
+        group.clones.some((clone) => clone.status !== "ok"));
+  }
+
+  // Whether one clone holds no local work and its default branch is the one a
+  // live remote check just reported.
+  function isCleanSyncedClone(group, clone) {
+    if (group.remote === null || group.remote.check.status !== "live") return false;
+    const {name, sha} = group.default_branch;
+    return !clone.bare && cloneHoldsNoLocalWork(clone) &&
+      !clone.worktrees.some((worktree) => worktree.index_lock) &&
+      name !== null && sha !== null &&
+      clone.local_default?.name === name && clone.local_default.sha === sha;
+  }
+
+  // The marker of a column whose project has a repository with every clone clean
+  // and synced; "" when it does not, or when that cannot be told.
+  function cleanMarkerHtml(project) {
+    const served = servedCheckoutsDocument();
+    if (served === null || holdsUnattributedUnknown(served)) return "";
+    const groups = served.repositories.filter((group) =>
+      group.clones.some((clone) => checkoutName(clone.path) === project));
+    if (!groups.length || !groups.every((group) =>
+      group.clones.every((clone) => isCleanSyncedClone(group, clone)))) return "";
+    const label = text("Repository clean and synced as of " +
+      clockText(utcDate(served.observed_at), false));
+    return `<span class="clean-marker" role="img" aria-label="${label}" title="${label}"> ✦</span>`;
+  }
+
+  function columnHeadHtml(project) {
+    return `<h2 class="column-head">${text(project.project)}${cleanMarkerHtml(project.project)}` +
+      `${dimensionNotice(project)}</h2>`;
+  }
+
   function workspaceDiagnostics(snapshot) {
     if (!snapshot) return [];
     const diagnostics = [...(snapshot.discovery_diagnostics || [])];
@@ -1569,7 +1608,7 @@
     if (!axes.stages.length && axes.projects.length && !axes.terminalHidden) {
       setBoardColumns(columns.map(() => 0));
       board.innerHTML = '<h2 class="board-corner" aria-hidden="true"></h2>' +
-        axes.projects.map((project) => `<h2 class="column-head">${text(project.project)}${dimensionNotice(project)}</h2>`).join("") +
+        axes.projects.map(columnHeadHtml).join("") +
         '<p class="empty board-empty no-eligible-stages">No eligible stage directories were found.</p>';
       syncBoardIssues(issues);
       return;
@@ -1638,7 +1677,7 @@
         ? "The catalog has incomplete dimensions; no work items are currently available."
         : "The catalog contains admitted folders but no work items."}</p>`) : "") +
       '<h2 class="board-corner" aria-hidden="true"></h2>' +
-      axes.projects.map((project) => `<h2 class="column-head">${text(project.project)}${dimensionNotice(project)}</h2>`).join("");
+      axes.projects.map(columnHeadHtml).join("");
     axes.stages.forEach((stage) => {
       const key = stage.key;
       const rowKey = rowDataKeyOf(stage.stage);
@@ -1736,10 +1775,11 @@
     });
   }
 
-  // Every settled checkouts outcome reaches the rendered cards directly: only
-  // each card's checkout facts (its Code Status and attention badges) and
-  // search text change, so keyboard focus, selection, the issues panel's open
-  // state and the scroll position stay, and one filter pass redraws the rails.
+  // Every settled checkouts outcome reaches the rendered board directly: only
+  // each column heading's marker and each card's checkout facts (its Code Status
+  // and attention badges) and search text change, so keyboard focus, selection,
+  // the issues panel's open state and the scroll position stay, and one filter
+  // pass redraws the rails.
   // A changed merge fact is its own reason for that pass: a prerequisite that
   // merges in a hidden row rewrites no displayed card, so nothing else would
   // redraw the arrows and the ready signal.  Rebuilding the board here would
@@ -1753,6 +1793,15 @@
     cardBaseline = baselineMap();
     cardAttention = cardAttentionMap();
     let changed = false;
+    // A marker can change how a heading wraps, which moves the rails.
+    board.querySelectorAll(".column-head").forEach((head) => {
+      const shown = head.querySelector(".clean-marker");
+      const html = cleanMarkerHtml(head.firstChild.textContent);
+      if ((shown?.outerHTML ?? "") === html) return;
+      shown?.remove();
+      head.firstChild.after(document.createRange().createContextualFragment(html));
+      changed = true;
+    });
     board.querySelectorAll(".card[data-package-path]").forEach((card) => {
       const path = card.dataset.packagePath;
       const html = cardFactsHtml(path);
@@ -3556,6 +3605,17 @@
           (entry.remote.state === "present" || entry.remote.state === "unknown"))));
   }
 
+  // Whether a clone is free or assigned, has no stash and no linked worktree,
+  // and has no branch but the default.
+  function cloneHoldsNoLocalWork(clone) {
+    const state = clone.availability?.state;
+    if (state !== "free" && state !== "assigned") return false;
+    if (clone.stash_count !== 0) return false;
+    if (clone.worktrees.some((worktree) => !worktree.main)) return false;
+    const base = defaultBranchName(clone);
+    return clone.branches.every((branch) => branch.name === base);
+  }
+
   // A repository is quiet when its served facts say nothing about it needs a
   // person.  Equality needs a served comparison: two null comparisons prove
   // nothing, so such a repository is shown.
@@ -3567,10 +3627,7 @@
       clone.availability.state !== "free") return false;
     const distance = defaultDistance(clone);
     if (distance === null || distance.relation !== "equal") return false;
-    if (clone.stash_count !== 0) return false;
-    if (clone.worktrees.some((worktree) => !worktree.main)) return false;
-    const base = defaultBranchName(clone);
-    if (clone.branches.some((branch) => branch.name !== base)) return false;
+    if (!cloneHoldsNoLocalWork(clone)) return false;
     if (livePackageBranches(document, group).length) return false;
     if (document.packages.some((item) => isLivePackage(item) &&
       item.target !== null && item.target !== undefined && item.target.clone === clone.path)) {
