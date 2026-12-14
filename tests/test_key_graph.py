@@ -1,11 +1,13 @@
-"""Behavioral proofs for the deploy-key graph file reader."""
+"""Behavioral proofs for the deploy-key graph file reader and its server route."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from key_graph_fixtures import (
     write_graph,
 )
 
-from nyx import catalog, key_graph
+from nyx import catalog, key_graph, server
 from nyx.models import MAX_TEXT_UNITS
 
 MAX_OUTPUT_BYTES = catalog.MAX_OUTPUT_BYTES
@@ -794,3 +796,212 @@ def test_two_faults_name_the_earlier_section(state_home: Path) -> None:
 
     assert outcome["state"] == "invalid"
     assert "graph.collected_at" in outcome["reason"]
+
+
+_ROUTE_SECURITY_HEADERS = (
+    ("X-Frame-Options", "DENY"),
+    ("X-Content-Type-Options", "nosniff"),
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; "
+        "style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'",
+    ),
+)
+_SERVER_KINDS = ("standalone", "application")
+
+
+class _UnusedCatalogProvider:
+    def fetch_catalog(self) -> Any:
+        raise AssertionError("the key-graph route reached the catalog provider")
+
+
+class _UnusedSettingsProvider:
+    def get_settings(self) -> Any:
+        raise AssertionError("the key-graph route reached the settings provider")
+
+
+@pytest.fixture
+def served_state_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    return tmp_path
+
+
+@contextmanager
+def _running_server(kind: str) -> Iterator[int]:
+    provider = _UnusedCatalogProvider()
+    if kind == "standalone":
+        instance = server.create_server(provider, port=0)
+    else:
+        assert kind == "application"
+        instance = server._create_application_server(
+            provider, port=0, settings_provider=_UnusedSettingsProvider()
+        )
+    thread = threading.Thread(target=instance.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield instance.server_port
+    finally:
+        try:
+            instance.shutdown()
+            thread.join(timeout=5.0)
+            if thread.is_alive():
+                pytest.fail("key graph server thread did not stop")
+        finally:
+            instance.server_close()
+
+
+def _http_request(
+    port: int, method: str, host: str | None = None
+) -> tuple[int, list[tuple[str, str]], bytes]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {} if host is None else {"Host": host}
+    try:
+        connection.request(method, "/api/key-graph", headers=headers)
+        response = connection.getresponse()
+        return response.status, response.getheaders(), response.read()
+    finally:
+        connection.close()
+
+
+def _header_values(headers: list[tuple[str, str]], name: str) -> list[str]:
+    wanted = name.lower()
+    return [value for key, value in headers if key.lower() == wanted]
+
+
+def _assert_security_headers(headers: list[tuple[str, str]]) -> None:
+    for name, value in _ROUTE_SECURITY_HEADERS:
+        assert _header_values(headers, name) == [value], name
+
+
+def _assert_key_graph_headers(headers: list[tuple[str, str]]) -> None:
+    assert _header_values(headers, "Content-Type") == ["application/json"]
+    assert _header_values(headers, "Cache-Control") == ["no-store"]
+    _assert_security_headers(headers)
+
+
+def _headers_without_date(headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(name, value) for name, value in headers if name.lower() != "date"]
+
+
+@pytest.mark.parametrize("server_kind", _SERVER_KINDS)
+def test_key_graph_route_serves_each_read_state_on_every_server(
+    server_kind: str, served_state_home: Path
+) -> None:
+    path = graph_path(served_state_home)
+    with _running_server(server_kind) as port:
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        assert json.loads(body) == {"state": "absent", "path": str(path)}
+
+        path.parent.mkdir(parents=True)
+        path.write_text('{"directed": true}', encoding="utf-8")
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        outcome = json.loads(body)
+        assert set(outcome) == {"state", "path", "reason"}
+        assert outcome["state"] == "invalid"
+        assert outcome["path"] == str(path)
+        assert outcome["reason"]
+
+        write_graph(served_state_home, graph_document())
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        assert json.loads(body) == {
+            "state": "ready",
+            "path": str(path),
+            "graph": graph_document(),
+        }
+
+        unsupported = graph_document()
+        unsupported["graph"]["version"] = 2
+        write_graph(served_state_home, unsupported)
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        assert json.loads(body) == {
+            "state": "unsupported",
+            "path": str(path),
+            "version": 2,
+        }
+
+        path.unlink()
+        path.mkdir()
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        outcome = json.loads(body)
+        assert set(outcome) == {"state", "path", "reason"}
+        assert outcome["state"] == "unreadable"
+        assert outcome["path"] == str(path)
+        assert outcome["reason"]
+
+
+@pytest.mark.parametrize("server_kind", _SERVER_KINDS)
+def test_key_graph_route_head_matches_get_without_a_body(
+    server_kind: str, served_state_home: Path
+) -> None:
+    write_graph(served_state_home, graph_document())
+    with _running_server(server_kind) as port:
+        get_status, get_headers, get_body = _http_request(port, "GET")
+        head_status, head_headers, head_body = _http_request(port, "HEAD")
+    assert get_status == 200
+    assert head_status == 200
+    _assert_key_graph_headers(get_headers)
+    _assert_key_graph_headers(head_headers)
+    assert json.loads(get_body)["state"] == "ready"
+    assert head_body == b""
+    assert _headers_without_date(head_headers) == _headers_without_date(get_headers)
+
+
+@pytest.mark.parametrize("server_kind", _SERVER_KINDS)
+def test_key_graph_route_rejects_other_methods_and_foreign_hosts(
+    server_kind: str, served_state_home: Path
+) -> None:
+    write_graph(served_state_home, graph_document())
+    with _running_server(server_kind) as port:
+        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE"):
+            status, headers, body = _http_request(port, method)
+            assert status == 405
+            _assert_security_headers(headers)
+            assert body == b"Method not allowed\n"
+        for host in (f"outside.invalid:{port}", f"127.0.0.1:{port + 1}"):
+            assert _http_request(port, "GET", host=host)[0] == 404
+            assert _http_request(port, "HEAD", host=host)[0] == 404
+            assert _http_request(port, "POST", host=host)[0] == 404
+
+
+@pytest.mark.parametrize("server_kind", _SERVER_KINDS)
+def test_key_graph_route_reads_a_replaced_file_again(
+    server_kind: str, served_state_home: Path
+) -> None:
+    first = graph_document()
+    first["graph"]["collected_at"] = "2026-01-02T00:00:00Z"
+    write_graph(served_state_home, first)
+    with _running_server(server_kind) as port:
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        assert json.loads(body) == {
+            "state": "ready",
+            "path": str(graph_path(served_state_home)),
+            "graph": first,
+        }
+
+        second = graph_document()
+        second["graph"]["collected_at"] = "2026-01-03T00:00:00Z"
+        write_graph(served_state_home, second)
+        status, headers, body = _http_request(port, "GET")
+        assert status == 200
+        _assert_key_graph_headers(headers)
+        assert json.loads(body) == {
+            "state": "ready",
+            "path": str(graph_path(served_state_home)),
+            "graph": second,
+        }
