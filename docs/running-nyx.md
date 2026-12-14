@@ -1752,8 +1752,12 @@ dims every other connector.
 Below the drawing, the edge table has one row per edge in file order. Its
 columns are **Repository read**, **Read by**, **Key title**, **Access**,
 **Added**, **Last used (as of collection)**, **Reader known from** and **Secret
-in**. A secret-only row shows its key and no key details. The file's values
-appear verbatim.
+in**. A secret-only row shows its key and no key details. The table's node ids,
+key titles and key text appear as they do in the file. Access reads **Read only**
+or **Read and write**. Added and Last used show a local date and its age against
+now. Last used reads **Never** when the file holds no last use. Reader known
+from reads **title and secret**, **secret** or **Unknown**. Secret in joins the
+store names with commas, or shows a dash when the list is empty.
 
 The view requests the file only while it is shown: on showing, on each
 ten-second check, and on window focus or return. One request is in flight at a

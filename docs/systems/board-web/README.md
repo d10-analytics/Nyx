@@ -169,8 +169,12 @@ README is narrative only.
   Last used (as of collection), Reader known from and Secret in. An unchanged
   ready answer refreshes only the collection line and the age texts in place.
   The table stays, so a text selection survives. Any other answer redraws. The
-  view shows the file's values verbatim, and no age changes a row's colour or
-  adds a warning.
+  table's node ids, key titles and key text appear as they do in the file.
+  Access reads **Read only** or **Read and write**. Added and Last used show a
+  local date and its age against now. Last used reads **Never** when the file
+  holds no last use. Reader known from reads **title and secret**, **secret** or
+  **Unknown**. Secret in joins the store names with commas, or shows a dash when
+  the list is empty. No age changes a row's colour or adds a warning.
 
 ## Outside this boundary
 
