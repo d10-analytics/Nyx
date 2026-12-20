@@ -2105,7 +2105,7 @@ def test_reported_contract_at_python_acceptance(value, accepted):
         assert str(error.value) != "catalog digest mismatch"
 
 
-# --- Request framing, close rule and settings-PUT guards (AC-01, AC-05) ---
+# --- Request framing, close rule and settings-PUT guards ---
 
 UNCHANGED_SETTINGS = {"order": ["Queue", "Done"], "completed": ["Done"], "revision": "opaque"}
 
@@ -2118,7 +2118,7 @@ def settings_body(revision="opaque"):
 
 
 def embedded_put(port, revision):
-    """A complete savable PUT request; the declared body of every AC-01 vector."""
+    """A complete savable PUT request; the declared body of every framing vector."""
     body = settings_body(revision)
     head = (
         "PUT /api/settings HTTP/1.1\r\n"
@@ -2201,7 +2201,7 @@ DECLARED_BODY_CASES = (
 
 
 def declared_body_vector(name, port, revision):
-    """Build each AC-01 vector; the baseline double-responds and saves the PUT."""
+    """Build each declared-body vector; the baseline double-responds and saves the PUT."""
     put = embedded_put(port, revision)
     simple = {
         "post-root": ("POST / HTTP/1.1", 405, b"Method not allowed\n"),
@@ -2280,7 +2280,7 @@ INVALID_FRAMING_CASES = (
 
 
 def invalid_framing_vector(name, port, revision):
-    """Build each AC-01 invalid-framing vector; a lenient parse would save."""
+    """Build each invalid-framing vector; a lenient parse would save."""
     body = settings_body(revision)
     if name == "chunked-without-length":
         return raw_request(
@@ -2506,7 +2506,7 @@ def test_settings_put_rejects_one_byte_over_the_bound_and_keeps_state():
         assert_unchanged_settings(port)
 
 
-# --- Connection timeout and handler cap (AC-03, D-03, D-11) ---
+# --- Connection timeout and handler cap ---
 
 CONNECTION_TIMEOUT = 2  # patched per-connection read timeout (t)
 CONNECTION_CAP = 3  # patched handler-thread cap (c)
@@ -2783,7 +2783,7 @@ def test_tracker_serve_loop_polls_for_shutdown_every_50_ms(application_owned):
 
 def test_injected_handler_thread_start_failure_releases_the_slot():
     cap = CONNECTION_CAP
-    # The patched timeout only has to outlast the proof; AC-03 floors it at 2 s.
+    # The patched timeout only has to outlast the proof; the 2 s floor is the minimum.
     hold_timeout = 10
     client = StubClient(catalog=valid_catalog())
 
@@ -2861,7 +2861,7 @@ EXPECTED_SECURITY_HEADERS = (
 
 
 def assert_security_headers_exactly_once(head: bytes) -> None:
-    """Each D-12 header name appears on exactly one line, carrying its exact value."""
+    """Each security header name appears on exactly one line, carrying its exact value."""
     lines = head.split(b"\r\n")[1:]
     for name, value in EXPECTED_SECURITY_HEADERS:
         wanted_name = name.lower().encode()
