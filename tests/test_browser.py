@@ -5408,7 +5408,7 @@ def test_worker_reported_snapshot_round_trips_into_browser(open_page, tmp_path, 
 
 @contextmanager
 def second_origin_page_server(markup):
-    """Serve attacker-controlled markup from a real second loopback origin (D-13)."""
+    """Serve attacker-controlled markup from a real second loopback origin."""
 
     class AttackerPageHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -5465,7 +5465,7 @@ def test_cross_origin_no_cors_post_smuggling_never_saves_settings(open_page):
 
 
 def test_frame_from_second_origin_is_blocked_by_frame_ancestors(open_page):
-    """A board framed from a second loopback origin loads a chrome error page (D-13)."""
+    """A board framed from a second loopback origin loads a chrome error page."""
     page = open_page(StaticClient(board_payload()))
     board_port = urlparse(page.url).port
     markup = (
