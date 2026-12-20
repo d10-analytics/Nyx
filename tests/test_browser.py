@@ -5436,7 +5436,7 @@ def second_origin_page_server(markup):
 
 
 def smuggling_page(target_url, payload):
-    """Markup that POSTs raw smuggled bytes at the board origin (F-01)."""
+    """Markup that POSTs raw smuggled bytes at the board origin."""
     return (
         "<!doctype html><html><body><script>\n"
         f"const payload = {json.dumps(payload.decode('ascii'))};\n"

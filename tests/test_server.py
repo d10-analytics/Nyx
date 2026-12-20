@@ -2312,7 +2312,7 @@ def invalid_framing_vector(name, port, revision):
         )
     if name == "non-ascii-length":
         # The UTF-8 bytes of an Arabic-Indic digit arrive decoded as
-        # ISO-8859-1, so no lenient parser can read them as a number (F-05);
+        # ISO-8859-1, so no lenient parser can read them as a number;
         # this vector is close-rule coverage only.
         return raw_request(
             port, "PUT /api/settings HTTP/1.1", body=body,
