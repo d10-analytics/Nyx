@@ -40,10 +40,10 @@ _STATIC = {
 }
 _API_ROUTES = frozenset({"/api/catalog", "/api/settings", "/api/workspace"})
 # A declared Content-Length must be 1-10 ASCII digits after SP/HTAB
-# stripping (D-10); a lenient int() parse would accept "+5", "5_0" and
+# stripping; a lenient int() parse would accept "+5", "5_0" and
 # arbitrarily long zero padding.
 _DECLARED_LENGTH = re.compile(r"[0-9]{1,10}")
-# D-11: per-connection read timeout and handler-thread cap. Both are read
+# Per-connection read timeout and handler-thread cap. Both are read
 # when the handler class and server are built, so tests patch the module
 # attributes before constructing a server.
 _CONNECTION_TIMEOUT_SECONDS = 15.0
@@ -129,9 +129,9 @@ def _handler_for(
 ) -> type[BaseHTTPRequestHandler]:
     class TrackerHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        # D-11: a stalled reader (idle connection or an unread body) is
+        # A stalled reader (idle connection or an unread body) is
         # answered/abandoned within the timeout instead of holding the
-        # connection indefinitely; combined with D-01's close rule the
+        # connection indefinitely; combined with the close rule the
         # timed-out connection is closed, never returned to the next readline.
         timeout = _CONNECTION_TIMEOUT_SECONDS
 
@@ -173,7 +173,7 @@ def _handler_for(
                 end()
 
         def send_response(self, code: int, message: str | None = None) -> None:
-            # D-12: every real response (including stdlib send_error paths and
+            # Every real response (including stdlib send_error paths and
             # HEAD) carries the framing protection headers exactly once. The
             # interim 100 Continue is sent via send_response_only and is not
             # stamped.
@@ -212,7 +212,7 @@ def _handler_for(
             }
 
         def _body_length(self) -> int | None:
-            """Own the request's declared body framing (D-10).
+            """Own the request's declared body framing.
 
             No body declaration or a single Content-Length of 1-10 ASCII
             digits (SP/HTAB stripped) is a length; any Transfer-Encoding, a
@@ -238,7 +238,7 @@ def _handler_for(
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 if length is None or length > 0:
-                    # D-01: a declared or invalid body always closes, so every
+                    # A declared or invalid body always closes, so every
                     # dispatch branch and every settings-PUT exit inherits the
                     # rule without per-path tracking.
                     self.send_header("Connection", "close")
@@ -482,8 +482,8 @@ def _handler_for(
                 self._send(HTTPStatus.NOT_FOUND, b"Not found\n", "text/plain; charset=utf-8")
                 return
             if self._body_length() is None:
-                # D-10: invalid framing is answered 400 after the Host check
-                # (AR-02: Host-mismatch output stays 404); _send closes.
+                # Invalid framing is answered 400 after the Host check
+                # (Host-mismatch output stays 404); _send closes.
                 self._send(
                     HTTPStatus.BAD_REQUEST,
                     _json_bytes({"error": "invalid_payload"}),
@@ -601,7 +601,7 @@ class TrackerServer(ThreadingHTTPServer):
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._connection_slots.acquire(blocking=False):
-            # D-03: beyond the cap, refuse immediately; shutdown_request
+            # Beyond the cap, refuse immediately; shutdown_request
             # removes the socket from _active_connections via close_request.
             self.shutdown_request(request)
             return
@@ -699,7 +699,7 @@ class TrackerServer(ThreadingHTTPServer):
         self._handler_condition = threading.Condition()
         self._request_work = 0
         self._closing = False
-        # D-03: bound the handler threads; acquired without blocking in
+        # Bound the handler threads; acquired without blocking in
         # process_request so serve_forever (and thus owned shutdown) never
         # stalls waiting for a slot.
         self._connection_slots = threading.BoundedSemaphore(_MAX_ACTIVE_CONNECTIONS)

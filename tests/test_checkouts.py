@@ -355,7 +355,7 @@ def assert_unreadable(worktree: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# AC-03 discovery and identity
+# discovery and identity
 # ---------------------------------------------------------------------------
 
 
@@ -515,7 +515,7 @@ def test_directory_junction_child_is_not_a_candidate(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# AC-04 per-checkout state
+# per-checkout state
 # ---------------------------------------------------------------------------
 
 
@@ -862,7 +862,7 @@ def index_snapshot(repository: Path) -> tuple[bytes, int]:
 
 
 # ---------------------------------------------------------------------------
-# AC-05 read-only, non-interfering, no network
+# read-only, non-interfering, no network
 # ---------------------------------------------------------------------------
 
 
@@ -959,7 +959,7 @@ def test_redirected_index_and_injected_configuration_are_each_ignored(repo, tmp_
 
 
 # ---------------------------------------------------------------------------
-# AC-06 unavailable git and refused ownership
+# unavailable git and refused ownership
 # ---------------------------------------------------------------------------
 
 
@@ -1194,7 +1194,7 @@ def test_the_developer_tools_check_receives_the_normalized_git_executable(
 
 
 # ---------------------------------------------------------------------------
-# AC-07 cached default branch, comparisons and freshness
+# cached default branch, comparisons and freshness
 # ---------------------------------------------------------------------------
 
 
@@ -1430,7 +1430,7 @@ def test_origin_path_containing_of_is_recognised_for_both_fetch_head_shapes(tmp_
 
 
 # ---------------------------------------------------------------------------
-# AC-08 grouping and secrets
+# grouping and secrets
 # ---------------------------------------------------------------------------
 
 
@@ -1483,7 +1483,7 @@ def test_origin_urls_group_by_normalized_key_and_hide_credentials(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# AC-09 document contract and parser
+# document contract and parser
 # ---------------------------------------------------------------------------
 
 
@@ -2347,7 +2347,7 @@ def test_clone_with_a_non_utf8_directory_name_is_omitted_with_a_diagnostic(tmp_p
 
 
 # ---------------------------------------------------------------------------
-# AC-12 partial and shallow clones
+# partial and shallow clones
 # ---------------------------------------------------------------------------
 
 
@@ -2439,7 +2439,7 @@ def test_tree_filtered_clone_without_trees_fails_its_worktree_and_stays_offline(
 
 
 # ---------------------------------------------------------------------------
-# AC-13 executable resolution
+# executable resolution
 # ---------------------------------------------------------------------------
 
 
@@ -2493,7 +2493,7 @@ def test_windows_cmd_shim_and_working_directory_executable_are_not_used(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# AC-15 packaged wording and dependencies
+# packaged wording and dependencies
 # ---------------------------------------------------------------------------
 
 
@@ -2515,7 +2515,7 @@ def test_no_runtime_dependency_was_added():
 
 
 # ---------------------------------------------------------------------------
-# AC-16 budgets
+# budgets
 # ---------------------------------------------------------------------------
 
 
