@@ -68,6 +68,8 @@ the lens does not apply.>
 
 ## Acceptance criteria
 
+<Planner-authored during critique; drafts leave `<To be authored by the planner.>` here.>
+
 - [ ] `AC-01` — Under `R-01` and `D-01`, <observable behavior and
   failing-capable distinction.>
 
@@ -76,6 +78,8 @@ and the decisions needed to interpret it. Include AR references only when
 they constrain that behavior; both R and AR references are not mandatory.>
 
 ## Tasks
+
+<Planner-authored during critique; drafts leave `<To be authored by the planner.>` here.>
 
 ### T01 — <Small observable slice>
 
@@ -107,6 +111,10 @@ with the package live under `attachments/`. One entry per file:>
 - `attachments/<path>` — <purpose>
 
 ## Closure preflight
+
+<Planner-authored during critique; drafts leave `<To be authored by the planner.>` here.
+Each `Evidence references` cell is a one-line pointer list of explicitly expanded IDs, files,
+and generated views — no prose, no ID ranges.>
 
 | Invariant class | Evidence references | Status |
 | --- | --- | --- |
