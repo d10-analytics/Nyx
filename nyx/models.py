@@ -585,19 +585,25 @@ def parse_catalog(payload: bytes | str | Mapping[str, Any]) -> Catalog:
 
 
 # ---------------------------------------------------------------------------
-# Checkout facts document (schema 12)
+# Checkout facts document (schema 13)
 # ---------------------------------------------------------------------------
 
-CHECKOUTS_SCHEMA_VERSION = 12
+CHECKOUTS_SCHEMA_VERSION = 13
 CHECKOUTS_DIGEST_OMITTED = ("checkouts_digest", "observed_at")
 # A clone lists at most this many local branches; beyond it the clone is
 # reported as ``too_many_branches`` and none of its branches is examined.
 CHECKOUT_BRANCH_CAP = 100
+# Git before this release hashes a binary change in ``patch-id`` without its
+# object IDs, so two different changes to one binary file get the same patch ID.
+# It also has ``patch-id --verbatim``, which the patch rungs need to tell
+# changes apart exactly.
+PATCH_FLOOR = (2, 39)
 
 _NUMBER_RUN = re.compile(r"([0-9]+)")
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _GIT_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+\S*")
+_VERSION_PARTS = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 _CHECKOUTS_KEYS = frozenset(
@@ -760,6 +766,7 @@ _BRANCH_KEYS = frozenset(
         "name",
         "sha",
         "checked_out_in",
+        "checkout_skipped",
         "upstream",
         "upstream_mismatch",
         "vs_remote",
@@ -785,8 +792,6 @@ _PULL_REQUEST_STATES = frozenset({"open", "merged", "closed"})
 PULL_REQUEST_LIST_CAP = 10
 _COMPARISON_KEYS = frozenset({"basis", "relation", "ahead", "behind", "objects_from"})
 _COMPARISON_BASES = frozenset({"live", "recorded", "cached"})
-_VERDICT_PATCH_FLOOR = (2, 39)
-_NUMERIC_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _VERDICT_BASE_KEYS = frozenset({"name", "sha", "basis", "objects_from"})
 _VERDICT_KEYS = frozenset({"state", "rung", "reason", "pull_request"})
 _VERDICT_STATES = frozenset({"merged", "not_merged", "unknown"})
@@ -828,6 +833,14 @@ def _path_name(path: str) -> str:
     """The last component of a path, splitting on both separators on every host."""
     parts = [part for part in re.split(r"[/\\]", path) if part]
     return parts[-1] if parts else path
+
+
+def version_parts(text: str | None) -> tuple[int, ...] | None:
+    """Return the dotted numeric prefix of ``text`` as integers, else ``None``."""
+    match = _VERSION_PARTS.match(text) if text is not None else None
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group(0).split("."))
 
 
 def code_status_text(fields: Mapping[str, Any]) -> str:
@@ -1151,6 +1164,7 @@ def _branch(
     for index, path in enumerate(paths):
         _text(path, f"{name}.checked_out_in[{index}]")
     _ordered(paths, natural_key, f"{name}.checked_out_in")
+    _bool(item["checkout_skipped"], f"{name}.checkout_skipped")
     _nullable(item["upstream"], _text, f"{name}.upstream")
     mismatch = _bool(item["upstream_mismatch"], f"{name}.upstream_mismatch")
     _comparison(item["vs_remote"], f"{name}.vs_remote", check=check, nullable=True)
@@ -1179,11 +1193,8 @@ def _verdict_state(verdict: Mapping[str, Any]) -> tuple[str, Any]:
 
 
 def _git_below_patch_floor(version: str | None) -> bool:
-    numeric = _NUMERIC_VERSION.match(version) if version is not None else None
-    if numeric is None:
-        return False
-    parts = tuple(int(part) for part in numeric.group(0).split("."))
-    return parts[: len(_VERDICT_PATCH_FLOOR)] < _VERDICT_PATCH_FLOOR
+    parts = version_parts(version)
+    return parts is not None and parts[: len(PATCH_FLOOR)] < PATCH_FLOOR
 
 
 def _worktree_not_clean(worktree: Mapping[str, Any]) -> bool:
@@ -1228,7 +1239,8 @@ def derive_removable(clone: Mapping[str, Any]) -> dict[str, Any]:
     Branch blockers, in order: ``not_merged``, ``verdict_unknown``,
     ``checked_out_in_main_worktree``, ``worktree_not_clean`` and
     ``worktree_locked`` (the last two for a linked worktree that holds the
-    branch). Linked-worktree blockers, in order: ``not_merged``,
+    branch; ``worktree_not_clean`` also applies when the branch's
+    ``checkout_skipped`` is true). Linked-worktree blockers, in order: ``not_merged``,
     ``verdict_unknown``, ``not_clean``, ``locked``. A worktree takes the verdict
     of the branch it is on, found through its own head when its status is
     ``ok`` and through the branch's ``checked_out_in`` otherwise; a detached one
@@ -1278,7 +1290,9 @@ def derive_removable(clone: Mapping[str, Any]) -> dict[str, Any]:
         holders = [by_path[path] for path in branch["checked_out_in"]]
         if any(path in main_paths for path in branch["checked_out_in"]):
             blockers.append("checked_out_in_main_worktree")
-        if any(_worktree_not_clean(w) for w in holders if not w["main"]):
+        if branch["checkout_skipped"] or any(
+            _worktree_not_clean(w) for w in holders if not w["main"]
+        ):
             blockers.append("worktree_not_clean")
         if any(w["locked"] for w in holders if not w["main"]):
             blockers.append("worktree_locked")

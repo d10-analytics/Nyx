@@ -320,9 +320,13 @@ CHECKOUT_GUIDANCE_MARKERS = {
         "only when no commit Nyx tried matched and the check could not finish",
         "`unreachable`, `not_found`, `authentication_failed`, `timed_out` or `failed`",
         "`branches <basis> local-only <n>`",
-        "`default <name> live <relation> cached <relation> tracking live <relation> "
-        "fetched <time>`",
-        "`default <name> cached <relation> fetched <time>`",
+        '`branch "<name>"`',
+        '`unborn "<name>"`',
+        "The branch, unborn and default names are JSON strings, like paths",
+        '`分支-fix` prints as `"\\u5206\\u652f-fix"` and `café-fix` as `"caf\\u00e9-fix"`',
+        '`default "<name>" live <relation> cached <relation> tracking live <relation> '
+        'fetched <time>`',
+        '`default "<name>" cached <relation> fetched <time>`',
         "`never fetched`",
         "`no live default`",
         "`no cached default`",
@@ -391,6 +395,9 @@ CHECKOUT_GUIDANCE_MARKERS = {
         "`checked_out_in_main_worktree`, cleared by switching the main worktree to another branch",
         "`worktree_not_clean` and `worktree_locked`, cleared by cleaning that worktree and "
         "unlocking it",
+        "A branch held by a worktree Nyx does not list reads `worktree_not_clean` "
+        "until git no longer registers it",
+        "The `--json` document marks the branch `checkout_skipped`",
         "`not_clean` is cleared by committing, stashing or discarding",
         "`locked`, cleared by unlocking it",
         "A worktree's `not_merged` is cleared when its work lands on the remote's default "
@@ -1681,12 +1688,14 @@ def test_checkout_system_readme_states_the_folder_rule_and_the_suggestion_rule()
 def test_protocols_readme_states_the_checkout_schema_and_its_two_fields():
     readme = _normalized("docs/systems/protocols/README.md")
     for marker in (
-        "The checkout document is schema 12, and its two whole-document fields are part of "
+        "The checkout document is schema 13, and its two whole-document fields are part of "
         "the digest",
         "`configuration_revision` is `null` or one lowercase 64-character SHA-256 digest",
         "`folder_suggestions` holds entries of exactly `{path, package_count}`",
         "strictly increasing in natural path order, never a configured folder",
         "the list is empty while the package scan is unavailable",
+        "Every branch of a clone carries `checkout_skipped` as a boolean",
+        "`derive_removable` then adds `worktree_not_clean` for that branch",
         "`prerequisite_main_fact` is the single mapping from a package's Code Status state",
         "`parse_checkouts` refuses a fact its own package's Code Status contradicts",
     ):

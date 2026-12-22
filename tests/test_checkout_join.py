@@ -4547,18 +4547,19 @@ def give_no_commits(name: str):
     return change
 
 
-def test_the_current_schema_is_accepted_schema_11_refused_and_no_commits_yet_is_strict(
+def test_the_current_schema_is_accepted_schema_12_refused_and_no_commits_yet_is_strict(
     status_document,
 ):
     """One collection serves every proof: each case mutates its own copy."""
-    assert status_document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 12
-    assert models.parse_checkouts(json.dumps(status_document))["schema_version"] == 12
+    assert status_document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 13
+    assert models.parse_checkouts(json.dumps(status_document))["schema_version"] == 13
 
     old = doc_copy(status_document)
-    old["schema_version"] = 11
-    for package in old["packages"]:
-        package["prerequisites"] = None
-        del package["merged_on_main"]
+    old["schema_version"] = 12
+    for repository in old["repositories"]:
+        for copy in repository["clones"]:
+            for branch in copy["branches"] or []:
+                del branch["checkout_skipped"]
     assert refusal_of(old) == "unsupported schema version"
 
     document = doc_copy(status_document)
@@ -7148,7 +7149,7 @@ def test_world_w_clone_lines_carry_their_availability_right_after_the_path(world
     # A linked worktree line has no availability element.
     [linked] = [item for item in rest if item.startswith("  " + path["wt"] + "  ")]
     assert linked == (
-        f"  {path['wt']}  branch wt  staged 0 unstaged 0 untracked 1 conflicted 0"
+        f'  {path["wt"]}  branch "wt"  staged 0 unstaged 0 untracked 1 conflicted 0'
         "  blocker not_clean"
     )
     # Folder, git and diagnostic lines (none here) never fall between the attention lines.
@@ -8046,18 +8047,19 @@ def test_the_parser_refuses_not_merged_for_a_declared_branch_with_no_code_status
 
 
 @posix_only
-def test_the_parser_accepts_each_collected_document_and_refuses_schema_11(
+def test_the_parser_accepts_each_collected_document_and_refuses_schema_12(
     prerequisite_world,
 ):
     w = prerequisite_world
     for document in (w.c0, w.c1, w.c2):
-        assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 12
+        assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 13
         assert models.parse_checkouts(json.dumps(document))
     stale = doc_copy(w.c1)
-    stale["schema_version"] = 11
-    for package in stale["packages"]:
-        package["prerequisites"] = None
-        del package["merged_on_main"]
+    stale["schema_version"] = 12
+    for repository in stale["repositories"]:
+        for copy in repository["clones"]:
+            for branch in copy["branches"] or []:
+                del branch["checkout_skipped"]
     assert refusal_of(stale) == "unsupported schema version"
 
 

@@ -99,8 +99,8 @@ def _head_element(head: dict[str, Any] | None) -> str | None:
     if branch is None:
         return f"detached {sha}"
     if sha is None:
-        return f"unborn {branch}"
-    return f"branch {branch}"
+        return f"unborn {_json_literal(branch)}"
+    return f"branch {_json_literal(branch)}"
 
 
 def _worktree_elements(worktree: dict[str, Any]) -> list[str]:
@@ -159,16 +159,17 @@ def _remote_and_default_elements(
     fetched_text = "never fetched" if fetched is None else f"fetched {fetched}"
     vs_cached = _comparison_text(local_default["vs_cached"])
     vs_remote = local_default["vs_remote"]
+    name = _json_literal(local_default["name"])
     if vs_remote is not None:
         # Each comparison names the basis it was made on.
         tracking = clone["cached_vs_remote"]
         elements.append(
-            f"default {local_default['name']} {vs_remote['basis']} "
+            f"default {name} {vs_remote['basis']} "
             f"{_comparison_text(vs_remote)} cached {vs_cached} "
             f"tracking {tracking['basis']} {_comparison_text(tracking)} {fetched_text}"
         )
     else:
-        elements.append(f"default {local_default['name']} cached {vs_cached} {fetched_text}")
+        elements.append(f"default {name} cached {vs_cached} {fetched_text}")
     return elements
 
 

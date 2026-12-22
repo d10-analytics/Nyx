@@ -94,6 +94,7 @@ from .models import (
     CHECKOUTS_DIGEST_OMITTED,
     CHECKOUTS_SCHEMA_VERSION,
     OPERATIONS,
+    PATCH_FLOOR,
     PULL_REQUEST_LIST_CAP,
     ProtocolError,
     _keys,
@@ -111,6 +112,7 @@ from .models import (
     natural_key,
     prerequisite_main_fact,
     repository_sort_key,
+    version_parts,
     worktree_sort_key,
 )
 from .state import (
@@ -126,11 +128,6 @@ from .state import (
 CALL_CAP_SECONDS = 10.0
 MAX_PARALLEL_CLONES = 8
 GIT_FLOOR = (2, 36)
-# Git before this release hashes a binary change in ``patch-id`` without its
-# object IDs, so two different changes to one binary file get the same patch ID.
-# It also has ``patch-id --verbatim``, which the patch rungs need to tell
-# changes apart exactly.
-PATCH_FLOOR = (2, 39)
 OWN_COMMIT_CAP = 2000
 COMPARISON_CAP = 5000
 SHARED_RANGE_CAP = 5000
@@ -143,6 +140,9 @@ CONFIRM_PATH_CAP = 5000
 MERGE_PATH_CAP = 16
 MERGE_FILE_CAP = 1 << 20
 MERGE_RETAIN_CAP = 8 << 20
+# Paths retained across one clone's landing change-set cache before the whole
+# map clears, about 16k paths and roughly 8 MiB of path records.
+CHANGE_SET_PATH_CAP = 16_000
 # The verdict cache keeps at most this many entries; the file stays
 # far below the reader's byte bound because an entry is at most about 190 bytes.
 CACHE_ENTRY_CAP = 8192
@@ -153,7 +153,6 @@ FIRST_PARENT_LIMIT = 5000
 
 _ON_WINDOWS = os.name == "nt"
 _VERSION_LINE = re.compile(r"git version (?P<version>[0-9]+(?:\.[0-9]+)+\S*)")
-_NUMERIC_PREFIX = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 _CONFIG_PATTERN = (
     r"^(remote\..*\.(url|promisor)|extensions\.partialclone|url\..*\.insteadof"
     r"|core\.sshcommand)$"
@@ -510,16 +509,9 @@ def _parse_version(output: bytes) -> str | None:
     return match.group("version") if match else None
 
 
-def _at_least(version: str | None, floor: tuple[int, ...]) -> bool:
-    numeric = _NUMERIC_PREFIX.match(version) if version is not None else None
-    if numeric is None:
-        return False
-    parts = tuple(int(part) for part in numeric.group(0).split("."))
-    return parts[: len(floor)] >= floor
-
-
-def _meets_floor(version: str) -> bool:
-    return _at_least(version, GIT_FLOOR)
+def _meets_floor(version: str | None) -> bool:
+    parts = version_parts(version)
+    return parts is not None and parts[: len(GIT_FLOOR)] >= GIT_FLOOR
 
 
 # ---------------------------------------------------------------------------
@@ -1057,6 +1049,15 @@ def _worktree_document(
 
 
 def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcome:
+    """Collect a clone and name it from its main working tree.
+
+    A submodule or a clone made with a separate git directory lists its common
+    directory as the first worktree; when discovery found the working tree, that
+    member's real top level replaces the listed path so the clone path and main
+    worktree agree on what callers configured. A worktree the document omits
+    because its path is unrepresentable or another repository claims it still
+    marks its branch ``checkout_skipped``.
+    """
     anchor = members[0]
     cwd = anchor.toplevel
     ceiling = os.path.dirname(cwd)
@@ -1091,6 +1092,18 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     if not listed:
         return degraded("failed")
     first = listed[0]
+    if not first.bare and os.path.realpath(first.path) == common:
+        # A submodule or a separate-git-dir clone lists its admin directory as
+        # the main worktree. Use the discovered working tree that is not a
+        # listed linked worktree; a clone with only a linked worktree discovered
+        # keeps the listed path.
+        linked = {os.path.realpath(item.path) for item in listed[1:]}
+        for member in members:
+            working = os.path.realpath(member.toplevel)
+            if working not in linked:
+                first = replace(first, path=working)
+                listed[0] = first
+                break
     path = first.path
     if not _representable(path):
         return _CloneOutcome(
@@ -1151,11 +1164,21 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     worktrees: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
     included: list[_ListedWorktree] = []
+    skipped_branches: set[str] = set()
+
+    def local_branch(item: _ListedWorktree) -> str | None:
+        if item.branch is not None and item.branch.startswith("refs/heads/"):
+            return item.branch[len("refs/heads/") :]
+        return None
+
     for index, item in enumerate(listed):
         if index == 0 and bare:
             continue
+        branch = local_branch(item)
         if not _representable(item.path):
             diagnostics.append({"code": "unrepresentable_path", "path": path})
+            if branch is not None:
+                skipped_branches.add(branch)
             continue
         main = index == 0
         git_directory = (
@@ -1167,6 +1190,8 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
             and not item.prunable
             and _claimed_elsewhere(item.path, git_directory)
         ):
+            if branch is not None:
+                skipped_branches.add(branch)
             continue
         worktrees.append(
             _worktree_document(runner, item, main=main, git_directory=git_directory)
@@ -1176,8 +1201,9 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
 
     checked_out: dict[str, list[str]] = {}
     for item in included:
-        if item.branch is not None and item.branch.startswith("refs/heads/"):
-            checked_out.setdefault(item.branch[len("refs/heads/") :], []).append(item.path)
+        branch = local_branch(item)
+        if branch is not None:
+            checked_out.setdefault(branch, []).append(item.path)
 
     has_remote = remote is not None
     memo: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1209,6 +1235,7 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
                 "name": name,
                 "sha": sha,
                 "checked_out_in": sorted(checked_out.get(name, []), key=natural_key),
+                "checkout_skipped": name in skipped_branches,
                 "upstream": shown_upstream,
                 "upstream_mismatch": (
                     has_remote
@@ -2437,8 +2464,10 @@ def _verdict_settings(scratch: str, version: str | None) -> _VerdictSettings:
     """The pinned options, the overlay and the git-version gate of the patch rungs.
 
     The paths name files that never exist, inside the collection's scratch
-    directory, so no attributes or grafts file can be read.
+    directory, so no attributes or grafts file can be read. Patch rungs are
+    enabled only when the version parses and reaches the shared floor.
     """
+    parts = version_parts(version)
     return _VerdictSettings(
         pinned=(
             "--no-replace-objects",
@@ -2452,7 +2481,7 @@ def _verdict_settings(scratch: str, version: str | None) -> _VerdictSettings:
             "GIT_ATTR_NOSYSTEM": "1",
             "GIT_NO_LAZY_FETCH": "1",
         },
-        patch_rungs=_at_least(version, PATCH_FLOOR),
+        patch_rungs=parts is not None and parts[: len(PATCH_FLOOR)] >= PATCH_FLOOR,
         scratch=scratch,
     )
 
@@ -2591,9 +2620,11 @@ class _Ladder:
         self._overlay: dict[str, str | None] = dict(settings.overlay)
         if base.alternate is not None:
             self._overlay["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = base.alternate
-        # The paths each commit or range changes, kept for the clone's whole run so
-        # each is read once.
+        # The paths each commit or range changes, reused while retained; storing
+        # a set that would pass CHANGE_SET_PATH_CAP clears the whole map, so a
+        # cleared key is read again.
         self._change_sets: dict[tuple[str, ...], dict[bytes, _PathChange]] = {}
+        self._change_set_paths = 0
         # File contents read for content merges, kept only within one landing
         # confirmation and below MERGE_RETAIN_CAP, so a blob may be read again.
         self._blobs: dict[str, bytes] = {}
@@ -3097,7 +3128,11 @@ class _Ladder:
                 None if _ZERO_MODE.fullmatch(mode) else (mode, oid)
                 for mode, oid in (matched.group(1, 3), matched.group(2, 4))
             )
+        if self._change_set_paths + len(result) > CHANGE_SET_PATH_CAP:
+            self._change_sets.clear()
+            self._change_set_paths = 0
         self._change_sets[key] = result
+        self._change_set_paths += len(result)
         return result
 
     def _blob(self, oid: bytes) -> bytes:
@@ -4776,7 +4811,7 @@ def collect_checkouts(
         runner = _GitRunner(executable, deadline_ns, call_cap_seconds)
         version_outcome = runner.run(["--version"])
         version = _parse_version(version_outcome.out) if version_outcome.ok else None
-        if version is not None and _meets_floor(version):
+        if _meets_floor(version):
             git_state = {"status": "available", "version": version}
         else:
             git_state = {"status": "too_old", "version": version}

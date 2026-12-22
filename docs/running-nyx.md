@@ -139,9 +139,11 @@ document.
 
 Each clone or worktree line starts with the checkout's path, quoted as a JSON
 string. A clone line then shows its availability element (see Availability
-below), and every line gives, separated by two spaces, its branch as `branch <name>`,
-`detached <sha>`, or `unborn <name>` for a branch with no commits yet; the
-`staged`, `unstaged`, `untracked` and `conflicted` counts; and any `operations`
+below). Every line gives, separated by two spaces, its branch as `branch "<name>"`,
+`detached <sha>`, or `unborn "<name>"` for a branch with no commits yet. The
+branch, unborn and default names are JSON strings, like paths: `分支-fix` prints
+as `"\u5206\u652f-fix"` and `café-fix` as `"caf\u00e9-fix"`. The line then gives
+the `staged`, `unstaged`, `untracked` and `conflicted` counts and any `operations`
 in progress such as `merge`. A clone line shows, after the availability element, its main worktree's branch and
 counts, or `main <status>` when that worktree could not be read; a bare
 repository's line has neither. A clone line with an `origin` remote then adds,
@@ -168,12 +170,12 @@ separated by two spaces and in this order, four more elements.
   that the clone's own newer remote-tracking branch decided is compared on the
   `cached` basis (see recorded values below).
 - The default branch, in one of three forms. With a live check:
-  `default <name> live <relation> cached <relation> tracking live <relation>
+  `default "<name>" live <relation> cached <relation> tracking live <relation>
   fetched <time>`, comparing the local default branch with the remote's, then
   with this clone's remote-tracking copy, and that copy with the remote's. Under a
   recorded check each comparison with the remote shows `recorded` in place of
   `live`, and one the clone's own newer remote-tracking branch decided shows
-  `cached`. Without a check: `default <name> cached <relation> fetched <time>`. A
+  `cached`. Without a check: `default "<name>" cached <relation> fetched <time>`. A
   clone that has never fetched shows `never fetched` in place of
   `fetched <time>`. A clone whose remote has no default branch (an empty remote,
   or one with a detached `HEAD`) shows `no live default`, or `no recorded default`
@@ -388,7 +390,11 @@ holds the branch, `worktree_not_clean` and `worktree_locked`, cleared by
 cleaning that worktree and unlocking it. A branch held by a linked
 worktree is Removable once that worktree is, because git refuses to delete a
 branch while the worktree exists, and the worktree's own blockers say when
-removing it is safe. A linked worktree's blockers are `not_merged` and
+removing it is safe. A branch held by a worktree Nyx does not list reads
+`worktree_not_clean` until git no longer registers it. That applies to a
+worktree whose path is unrepresentable and to one that another repository
+claims. The `--json` document marks the branch `checkout_skipped`. A linked
+worktree's blockers are `not_merged` and
 `verdict_unknown`, the verdict of the branch it is on, or of its own detached commit;
 `not_clean`; and `locked`, cleared by unlocking it. A worktree's `not_merged` is
 cleared when its work lands on the remote's default branch and a later run sees

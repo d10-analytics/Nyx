@@ -413,6 +413,111 @@ def test_configured_folder_symlink_is_followed(tmp_path):
     assert document["folders"] == [{"path": str(link), "status": "ok"}]
 
 
+def document_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from document_strings(key)
+            yield from document_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from document_strings(item)
+
+
+def superproject_with_submodule(root: Path) -> tuple[Path, Path]:
+    """A superproject at ``parent`` with a committed submodule checked out at ``sub``."""
+    source = root / "submodule-source"
+    git(root, "init", "-q", "-b", "main", str(source))
+    commit_file(source, "sub.txt", "one\n", "sub seed")
+    parent = root / "parent"
+    git(root, "init", "-q", "-b", "main", str(parent))
+    commit_file(parent, "parent.txt", "one\n", "parent seed")
+    git(parent, "submodule", "add", "-q", str(source), "sub")
+    git(parent, "commit", "-q", "-m", "add submodule")
+    return parent, parent / "sub"
+
+
+def assert_named_by_working_tree(
+    document: dict[str, Any], working: Path, admin: Path, branch_name: str
+) -> None:
+    working_real = real(working)
+    admin_real = os.path.normcase(real(admin))
+    clone_document = find_clone(document, working)
+    assert clone_document["path"] == working_real
+    assert main_worktree(clone_document)["path"] == working_real
+    assert branch_of(clone_document, branch_name)["checked_out_in"] == [working_real]
+    assert document["diagnostics"] == []
+    assert not any(
+        admin_real in os.path.normcase(text) for text in document_strings(document)
+    )
+    assert any(
+        line.startswith(cli._json_literal(working_real))
+        for line in cli.format_checkouts(document)
+    )
+
+
+def test_submodule_checkout_is_named_by_its_working_tree(tmp_path):
+    parent, submodule = superproject_with_submodule(tmp_path)
+
+    document = collect([parent])
+
+    assert_named_by_working_tree(
+        document, submodule, parent / ".git" / "modules" / "sub", "main"
+    )
+    assert find_clone(document, parent)["path"] == real(parent)
+
+
+def test_separate_git_dir_checkout_is_named_by_its_working_directory(tmp_path):
+    folder = tmp_path / "folder"
+    work = folder / "work"
+    admin = tmp_path / "admin.git"
+    git(
+        tmp_path,
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--separate-git-dir",
+        str(admin),
+        str(work),
+    )
+    commit_file(work, "file.txt", "one\n", "seed")
+
+    document = collect([folder])
+
+    assert_named_by_working_tree(document, work, admin, "main")
+
+
+def test_linked_worktree_sorted_first_with_symlinked_folder_keeps_the_working_tree_as_main(
+    tmp_path,
+):
+    parent, submodule = superproject_with_submodule(tmp_path)
+    linked = parent / "a-linked"
+    git(submodule, "worktree", "add", "-q", str(linked), "-b", "topic")
+    link = tmp_path / "configured-link"
+    link.symlink_to(parent, target_is_directory=True)
+
+    document = collect([link])
+
+    clone_document = find_clone(document, submodule)
+    assert clone_document["path"] == real(submodule)
+    assert main_worktree(clone_document)["path"] == real(submodule)
+    linked_entry = find_worktree(clone_document, linked)
+    assert linked_entry["path"] == real(linked)
+    assert linked_entry["main"] is False
+    paths = [item["path"] for item in clone_document["worktrees"]]
+    assert paths.count(real(linked)) == 1
+    assert paths.count(real(submodule)) == 1
+    assert branch_of(clone_document, "main")["checked_out_in"] == [real(submodule)]
+    assert branch_of(clone_document, "topic")["checked_out_in"] == [real(linked)]
+    assert document["diagnostics"] == []
+    admin_real = os.path.normcase(real(parent / ".git" / "modules" / "sub"))
+    assert not any(
+        admin_real in os.path.normcase(text) for text in document_strings(document)
+    )
+
+
 def test_linked_worktree_of_a_bare_repository_reports_the_bare_directory(tmp_path):
     remote = make_remote(tmp_path)
     folder = tmp_path / "folder"
@@ -718,7 +823,16 @@ def test_stale_worktree_path_reused_by_another_clone_belongs_only_to_that_clone(
     assert branch_of(owner, "f2")["checked_out_in"] == [real(shared)]
     stale = find_clone(document, first)
     assert [item["path"] for item in stale["worktrees"]] == [real(first)]
-    assert branch_of(stale, "f1")["checked_out_in"] == []
+    stale_f1 = branch_of(stale, "f1")
+    assert stale_f1["checked_out_in"] == []
+    assert stale_f1["checkout_skipped"] is True
+    assert stale_f1["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert branch_of(stale, "trunk")["checkout_skipped"] is False
+    owner_f2 = branch_of(owner, "f2")
+    assert owner_f2["checkout_skipped"] is False
+    assert owner_f2["removable"] == {"removable": True, "blockers": []}
     assert sum(
         item["path"] == real(shared)
         for entry in all_clones(document)
@@ -2322,7 +2436,7 @@ def test_worktree_with_a_control_character_is_omitted_with_a_diagnostic(repo, tm
     git(repo, "worktree", "add", "-q", str(odd), "-b", "odd")
     git(repo, "worktree", "add", "-q", str(fine), "-b", "fine")
 
-    document = collect([repo.parent])
+    text, document, _ = collect_text([repo.parent])
 
     item = find_clone(document, repo)
     assert [wt["path"] for wt in item["worktrees"]] == [real(repo), real(fine)]
@@ -2330,6 +2444,17 @@ def test_worktree_with_a_control_character_is_omitted_with_a_diagnostic(repo, tm
     assert document["diagnostics"] == [
         {"code": "unrepresentable_path", "path": real(repo)}
     ]
+    odd_branch = branch_of(item, "odd")
+    assert odd_branch["checkout_skipped"] is True
+    assert odd_branch["checked_out_in"] == []
+    assert odd_branch["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert branch_of(item, "fine")["checkout_skipped"] is False
+    assert branch_of(item, "fine")["removable"] == {"removable": True, "blockers": []}
+    assert branch_of(item, "trunk")["checkout_skipped"] is False
+    assert all(real(odd) not in branch["checked_out_in"] for branch in item["branches"])
+    assert models.parse_checkouts(text) == document
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux allows non-UTF-8 names")
@@ -3025,7 +3150,7 @@ def test_live_values_and_comparisons_without_changing_any_clone(tmp_path):
 
     assert {path: fingerprint(path) for path in clones} == before
     group = group_of(document, main)
-    assert document["schema_version"] == 12
+    assert document["schema_version"] == 13
     assert group["remote"]["check"] == {"status": "live", "reason": None}
     assert group["default_branch"] == {"name": "trunk", "sha": pushed}
     assert set(group["default_branch"]) == {"name", "sha"}
@@ -3622,7 +3747,7 @@ def test_live_documents_parse_and_keep_a_stable_digest(tmp_path):
     second_text, second, _ = collect_text([folder], remote_checks=True)
     off = collect_text([folder])[1]
 
-    assert first["schema_version"] == 12
+    assert first["schema_version"] == 13
     borrowed = find_clone(first, lagging)["local_default"]["vs_remote"]
     assert borrowed["objects_from"] == real(holder)
     assert group_of(first, gone)["remote"]["check"]["reason"] == "not_found"
@@ -4776,6 +4901,78 @@ def test_a_change_touching_more_paths_than_the_bound_is_unknown_and_unstored(
         assert stored[key] == "patch_equivalent"
 
 
+def change_set_landings_world(tmp_path: Path):
+    """Two branches whose one change is cherry-picked once onto ``trunk``.
+
+    Both landing checks compare against the same base commit, so the second
+    reuses its change set while it stays cached.
+    """
+    folder, _remote, work = small_world(tmp_path)
+    for name in ("alpha", "beta"):
+        git(work, "checkout", "-q", "-b", name, "trunk")
+        commit_file(work, "shared.txt", "one\n", f"{name} adds shared")
+    git(work, "checkout", "-q", "trunk")
+    commit_file(work, "diverged.txt", "x\n")
+    git(work, "cherry-pick", "alpha")
+    git(work, "push", "-q", "origin", "trunk")
+    return folder, work
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="the counting git stand-in is a shell script")
+def test_the_landing_change_set_cache_reuses_below_the_bound_and_clears_above(
+    tmp_path, monkeypatch
+):
+    folder, work = change_set_landings_world(tmp_path)
+    landing = rev(work, "trunk")
+    log = tmp_path / "diff-tree.log"
+    shim = stand_in(
+        tmp_path,
+        "counting-diff-tree",
+        f'case "$*" in *" diff-tree "*) printf "%s\\n" "$*" >> "{log}";; esac',
+    )
+
+    default_verdicts = verdicts_of(find_clone(collect([folder]), work))
+    assert default_verdicts == {
+        "trunk": None,
+        "alpha": MERGED_PATCH,
+        "beta": MERGED_PATCH,
+    }
+
+    def collect_under(bound: int):
+        log.unlink(missing_ok=True)
+        observed: list[tuple[int, int]] = []
+        original = checkouts._Ladder._changes
+
+        def observing_changes(self, key, revisions):
+            result = original(self, key, revisions)
+            observed.append(
+                (sum(len(entry) for entry in self._change_sets.values()), self._change_set_paths)
+            )
+            return result
+
+        with monkeypatch.context() as patched:
+            patched.setattr(checkouts, "CHANGE_SET_PATH_CAP", bound)
+            patched.setattr(checkouts._Ladder, "_changes", observing_changes)
+            with path_with(patched, shim):
+                document = collect([folder])
+        landing_calls = [line for line in log.read_text().splitlines() if landing in line]
+        return verdicts_of(find_clone(document, work)), observed, landing_calls
+
+    reused, large_observed, large_calls = collect_under(100)
+    assert reused == default_verdicts
+    assert len(large_calls) == 1
+    assert large_observed
+    assert all(retained <= 100 for retained, _ in large_observed)
+    assert all(retained == counted for retained, counted in large_observed)
+
+    cleared, small_observed, small_calls = collect_under(1)
+    assert cleared == default_verdicts
+    assert len(small_calls) == 2
+    assert small_observed
+    assert all(retained <= 1 for retained, _ in small_observed)
+    assert all(retained == counted for retained, counted in small_observed)
+
+
 @posix_only
 def test_the_landing_check_runs_no_clone_merge_driver_and_touches_nothing_in_the_clone(
     tmp_path, isolated_git
@@ -5328,6 +5525,23 @@ def test_git_before_the_patch_fix_skips_the_patch_rungs(tmp_path, monkeypatch):
     assert verdicts["split"] == MERGED_TREE
     assert all(value[0] != "merged" for name, value in verdicts.items()
                if value and name not in {"merged-noff", "split"})
+
+
+@pytest.mark.parametrize(
+    ("version", "patch_rungs"),
+    [
+        ("2.39.0", True),
+        ("2.39.0.windows.1", True),
+        ("2.38.1", False),
+        (None, False),
+        ("not-a-version", False),
+    ],
+)
+def test_the_patch_rungs_need_a_parsed_version_at_the_shared_floor(
+    tmp_path, version, patch_rungs
+):
+    settings = checkouts._verdict_settings(str(tmp_path), version)
+    assert settings.patch_rungs is patch_rungs
 
 
 @pytest.mark.skipif(ON_WINDOWS, reason="the moving stand-in is a shell script")
@@ -7324,16 +7538,18 @@ def test_parser_accepts_folded_branches_and_every_outcome_where_it_applies(sampl
     assert models.parse_checkouts(redigest(rederive(shallow_old)))
     old = doc_copy(document)
     set_git_version(old, "2.38.1")
-    assert models.parse_checkouts(redigest(rederive(old)))
+    parsed_old = models.parse_checkouts(redigest(rederive(old)))
+    assert first_clone(parsed_old)["containment"] == "git_too_old"
 
 
 def set_git_version(document: dict[str, Any], version: str, keep: Any = None) -> None:
     """Change the git version and settle the containment outcome of every other clone."""
     document["git"]["version"] = version
-    floor = tuple(int(part) for part in version.split(".")[:2]) < (2, 39)
+    parts = models.version_parts(version)
+    below = parts is not None and parts[: len(models.PATCH_FLOOR)] < models.PATCH_FLOOR
     for item in all_clones(document):
         if item is not keep and item["verdict_base"] is not None and not item["shallow"]:
-            item["containment"] = "git_too_old" if floor else "complete"
+            item["containment"] = "git_too_old" if below else "complete"
 
 
 def only_contained_in(name: str, target: Any):
@@ -7421,7 +7637,7 @@ def test_parser_rejects_a_containment_invariant_violation_under_a_valid_digest(s
 
 def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sample):
     document, _folder = sample
-    assert document["schema_version"] == 12 == models.CHECKOUTS_SCHEMA_VERSION
+    assert document["schema_version"] == 13 == models.CHECKOUTS_SCHEMA_VERSION
     previous = doc_copy(document)
     previous["schema_version"] = 2
     for clone_item in all_clones(previous):
@@ -7432,10 +7648,10 @@ def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sa
         models.parse_checkouts(redigest(previous))
     # The immediately previous schema is refused too: no reader for it remains.
     stale = doc_copy(document)
-    stale["schema_version"] = 11
-    for package in stale["packages"]:
-        package["prerequisites"] = None
-        del package["merged_on_main"]
+    stale["schema_version"] = 12
+    for clone_item in all_clones(stale):
+        for branch in clone_item["branches"] or []:
+            del branch["checkout_skipped"]
     with pytest.raises(models.ProtocolError, match="unsupported schema version"):
         models.parse_checkouts(redigest(stale))
 
@@ -8157,8 +8373,10 @@ def test_an_unknown_verdict_state_blocks_as_not_merged():
     clone_document = {
         "verdict_base": {"name": "trunk"},
         "branches": [
-            {"name": "alder", "verdict": verdict, "checked_out_in": ["/w/held"]},
-            {"name": "trunk", "verdict": None, "checked_out_in": ["/w/main"]},
+            {"name": "alder", "verdict": verdict, "checked_out_in": ["/w/held"],
+             "checkout_skipped": False},
+            {"name": "trunk", "verdict": None, "checked_out_in": ["/w/main"],
+             "checkout_skipped": False},
         ],
         "worktrees": [
             {"path": "/w/main", "main": True, "locked": False, "prunable": False, "status": "ok",
@@ -8306,6 +8524,87 @@ def test_a_branch_held_by_two_worktrees_is_blocked_by_either_of_them(tmp_path):
         {first: [], second: ["not_clean"], open_one: [], held_one: ["locked"]},
         count=(0, 2),
     )
+
+
+def test_a_branch_held_by_a_skipped_checkout_is_blocked(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    held = linked(work, tmp_path, "held", "alder")
+    (held / ".git").unlink()
+    (held / ".git").mkdir()
+
+    text, document, _ = collect_text([folder])
+
+    clone_document = find_clone(document, work)
+    alder = branch_of(clone_document, "alder")
+    assert alder["checkout_skipped"] is True
+    assert alder["checked_out_in"] == []
+    assert alder["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert [item["path"] for item in clone_document["worktrees"]] == [real(work)]
+    assert all(real(held) not in branch["checked_out_in"] for branch in clone_document["branches"])
+    assert branch_of(clone_document, "trunk")["checkout_skipped"] is False
+    assert models.parse_checkouts(text) == document
+
+
+def test_a_skipped_checkout_and_an_unclean_listed_holder_add_one_blocker(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    skipped = linked(work, tmp_path, "skipped", "alder")
+    listed = linked(work, tmp_path, "dirty", "--force", "alder")
+    (skipped / ".git").unlink()
+    (skipped / ".git").mkdir()
+    (listed / "scratch.txt").write_text("x\n")
+
+    clone_document = removable_of(folder, work)
+
+    alder = branch_of(clone_document, "alder")
+    assert alder["checkout_skipped"] is True
+    assert alder["checked_out_in"] == [real(listed)]
+    assert alder["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert find_worktree(clone_document, listed)["removable"] == {
+        "removable": False, "blockers": ["not_clean"],
+    }
+    assert real(skipped) not in {item["path"] for item in clone_document["worktrees"]}
+
+
+def test_parser_refuses_a_skipped_checkout_mutation(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    held = linked(work, tmp_path, "held", "alder")
+    (held / ".git").unlink()
+    (held / ".git").mkdir()
+    document = collect([folder])
+    branch = branch_of(find_clone(document, work), "alder")
+    assert branch["checkout_skipped"] is True
+    assert branch["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert models.parse_checkouts(json.dumps(document))
+
+    dropped = doc_copy(document)
+    branch_of(find_clone(dropped, work), "alder")["removable"] = {
+        "removable": True, "blockers": [],
+    }
+    assert "contradicts the facts of the clone" in refusal_of(dropped)
+
+    flipped = doc_copy(document)
+    branch_of(find_clone(flipped, work), "alder")["checkout_skipped"] = False
+    assert "contradicts the facts of the clone" in refusal_of(flipped)
+
+    untyped = doc_copy(document)
+    branch_of(find_clone(untyped, work), "alder")["checkout_skipped"] = 1
+    assert "checkout_skipped must be a boolean" in refusal_of(untyped)
+
+    previous = doc_copy(document)
+    previous["schema_version"] = 12
+    for clone_item in all_clones(previous):
+        for item in clone_item["branches"] or []:
+            del item["checkout_skipped"]
+    assert refusal_of(previous) == "unsupported schema version"
 
 
 # ---------------------------------------------------------------------------
@@ -11864,7 +12163,7 @@ def test_a_trunk_pushed_after_the_saved_check_moves_the_default_and_base_but_not
     )
     [default] = [element for element in line.split("  ") if element.startswith("default ")]
     assert re.fullmatch(
-        r"default trunk cached equal cached equal tracking recorded ahead "
+        r'default "trunk" cached equal cached equal tracking recorded ahead '
         r"fetched [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z",
         default,
     ), default
