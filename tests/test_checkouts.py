@@ -823,7 +823,16 @@ def test_stale_worktree_path_reused_by_another_clone_belongs_only_to_that_clone(
     assert branch_of(owner, "f2")["checked_out_in"] == [real(shared)]
     stale = find_clone(document, first)
     assert [item["path"] for item in stale["worktrees"]] == [real(first)]
-    assert branch_of(stale, "f1")["checked_out_in"] == []
+    stale_f1 = branch_of(stale, "f1")
+    assert stale_f1["checked_out_in"] == []
+    assert stale_f1["checkout_skipped"] is True
+    assert stale_f1["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert branch_of(stale, "trunk")["checkout_skipped"] is False
+    owner_f2 = branch_of(owner, "f2")
+    assert owner_f2["checkout_skipped"] is False
+    assert owner_f2["removable"] == {"removable": True, "blockers": []}
     assert sum(
         item["path"] == real(shared)
         for entry in all_clones(document)
@@ -2427,7 +2436,7 @@ def test_worktree_with_a_control_character_is_omitted_with_a_diagnostic(repo, tm
     git(repo, "worktree", "add", "-q", str(odd), "-b", "odd")
     git(repo, "worktree", "add", "-q", str(fine), "-b", "fine")
 
-    document = collect([repo.parent])
+    text, document, _ = collect_text([repo.parent])
 
     item = find_clone(document, repo)
     assert [wt["path"] for wt in item["worktrees"]] == [real(repo), real(fine)]
@@ -2435,6 +2444,17 @@ def test_worktree_with_a_control_character_is_omitted_with_a_diagnostic(repo, tm
     assert document["diagnostics"] == [
         {"code": "unrepresentable_path", "path": real(repo)}
     ]
+    odd_branch = branch_of(item, "odd")
+    assert odd_branch["checkout_skipped"] is True
+    assert odd_branch["checked_out_in"] == []
+    assert odd_branch["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert branch_of(item, "fine")["checkout_skipped"] is False
+    assert branch_of(item, "fine")["removable"] == {"removable": True, "blockers": []}
+    assert branch_of(item, "trunk")["checkout_skipped"] is False
+    assert all(real(odd) not in branch["checked_out_in"] for branch in item["branches"])
+    assert models.parse_checkouts(text) == document
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux allows non-UTF-8 names")
@@ -3130,7 +3150,7 @@ def test_live_values_and_comparisons_without_changing_any_clone(tmp_path):
 
     assert {path: fingerprint(path) for path in clones} == before
     group = group_of(document, main)
-    assert document["schema_version"] == 12
+    assert document["schema_version"] == 13
     assert group["remote"]["check"] == {"status": "live", "reason": None}
     assert group["default_branch"] == {"name": "trunk", "sha": pushed}
     assert set(group["default_branch"]) == {"name", "sha"}
@@ -3727,7 +3747,7 @@ def test_live_documents_parse_and_keep_a_stable_digest(tmp_path):
     second_text, second, _ = collect_text([folder], remote_checks=True)
     off = collect_text([folder])[1]
 
-    assert first["schema_version"] == 12
+    assert first["schema_version"] == 13
     borrowed = find_clone(first, lagging)["local_default"]["vs_remote"]
     assert borrowed["objects_from"] == real(holder)
     assert group_of(first, gone)["remote"]["check"]["reason"] == "not_found"
@@ -7526,7 +7546,7 @@ def test_parser_rejects_a_containment_invariant_violation_under_a_valid_digest(s
 
 def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sample):
     document, _folder = sample
-    assert document["schema_version"] == 12 == models.CHECKOUTS_SCHEMA_VERSION
+    assert document["schema_version"] == 13 == models.CHECKOUTS_SCHEMA_VERSION
     previous = doc_copy(document)
     previous["schema_version"] = 2
     for clone_item in all_clones(previous):
@@ -7537,10 +7557,10 @@ def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sa
         models.parse_checkouts(redigest(previous))
     # The immediately previous schema is refused too: no reader for it remains.
     stale = doc_copy(document)
-    stale["schema_version"] = 11
-    for package in stale["packages"]:
-        package["prerequisites"] = None
-        del package["merged_on_main"]
+    stale["schema_version"] = 12
+    for clone_item in all_clones(stale):
+        for branch in clone_item["branches"] or []:
+            del branch["checkout_skipped"]
     with pytest.raises(models.ProtocolError, match="unsupported schema version"):
         models.parse_checkouts(redigest(stale))
 
@@ -8262,8 +8282,10 @@ def test_an_unknown_verdict_state_blocks_as_not_merged():
     clone_document = {
         "verdict_base": {"name": "trunk"},
         "branches": [
-            {"name": "alder", "verdict": verdict, "checked_out_in": ["/w/held"]},
-            {"name": "trunk", "verdict": None, "checked_out_in": ["/w/main"]},
+            {"name": "alder", "verdict": verdict, "checked_out_in": ["/w/held"],
+             "checkout_skipped": False},
+            {"name": "trunk", "verdict": None, "checked_out_in": ["/w/main"],
+             "checkout_skipped": False},
         ],
         "worktrees": [
             {"path": "/w/main", "main": True, "locked": False, "prunable": False, "status": "ok",
@@ -8411,6 +8433,87 @@ def test_a_branch_held_by_two_worktrees_is_blocked_by_either_of_them(tmp_path):
         {first: [], second: ["not_clean"], open_one: [], held_one: ["locked"]},
         count=(0, 2),
     )
+
+
+def test_a_branch_held_by_a_skipped_checkout_is_blocked(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    held = linked(work, tmp_path, "held", "alder")
+    (held / ".git").unlink()
+    (held / ".git").mkdir()
+
+    text, document, _ = collect_text([folder])
+
+    clone_document = find_clone(document, work)
+    alder = branch_of(clone_document, "alder")
+    assert alder["checkout_skipped"] is True
+    assert alder["checked_out_in"] == []
+    assert alder["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert [item["path"] for item in clone_document["worktrees"]] == [real(work)]
+    assert all(real(held) not in branch["checked_out_in"] for branch in clone_document["branches"])
+    assert branch_of(clone_document, "trunk")["checkout_skipped"] is False
+    assert models.parse_checkouts(text) == document
+
+
+def test_a_skipped_checkout_and_an_unclean_listed_holder_add_one_blocker(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    skipped = linked(work, tmp_path, "skipped", "alder")
+    listed = linked(work, tmp_path, "dirty", "--force", "alder")
+    (skipped / ".git").unlink()
+    (skipped / ".git").mkdir()
+    (listed / "scratch.txt").write_text("x\n")
+
+    clone_document = removable_of(folder, work)
+
+    alder = branch_of(clone_document, "alder")
+    assert alder["checkout_skipped"] is True
+    assert alder["checked_out_in"] == [real(listed)]
+    assert alder["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert find_worktree(clone_document, listed)["removable"] == {
+        "removable": False, "blockers": ["not_clean"],
+    }
+    assert real(skipped) not in {item["path"] for item in clone_document["worktrees"]}
+
+
+def test_parser_refuses_a_skipped_checkout_mutation(tmp_path):
+    folder, _remote, work = small_world(tmp_path)
+    land(work, "alder")
+    held = linked(work, tmp_path, "held", "alder")
+    (held / ".git").unlink()
+    (held / ".git").mkdir()
+    document = collect([folder])
+    branch = branch_of(find_clone(document, work), "alder")
+    assert branch["checkout_skipped"] is True
+    assert branch["removable"] == {
+        "removable": False, "blockers": ["worktree_not_clean"],
+    }
+    assert models.parse_checkouts(json.dumps(document))
+
+    dropped = doc_copy(document)
+    branch_of(find_clone(dropped, work), "alder")["removable"] = {
+        "removable": True, "blockers": [],
+    }
+    assert "contradicts the facts of the clone" in refusal_of(dropped)
+
+    flipped = doc_copy(document)
+    branch_of(find_clone(flipped, work), "alder")["checkout_skipped"] = False
+    assert "contradicts the facts of the clone" in refusal_of(flipped)
+
+    untyped = doc_copy(document)
+    branch_of(find_clone(untyped, work), "alder")["checkout_skipped"] = 1
+    assert "checkout_skipped must be a boolean" in refusal_of(untyped)
+
+    previous = doc_copy(document)
+    previous["schema_version"] = 12
+    for clone_item in all_clones(previous):
+        for item in clone_item["branches"] or []:
+            del item["checkout_skipped"]
+    assert refusal_of(previous) == "unsupported schema version"
 
 
 # ---------------------------------------------------------------------------

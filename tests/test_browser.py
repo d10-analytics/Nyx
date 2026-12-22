@@ -6089,7 +6089,7 @@ def checkouts_document_mutations():
     mutation rather than a digest that mutation invalidated.
     """
     def previous_schema(document):
-        document["schema_version"] = 11
+        document["schema_version"] = 12
 
     def extra_top_level_key(document):
         document["unexpected"] = 1
