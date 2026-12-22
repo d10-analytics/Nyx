@@ -1057,6 +1057,13 @@ def _worktree_document(
 
 
 def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcome:
+    """Collect a clone and name it from its main working tree.
+
+    A submodule or a clone made with a separate git directory lists its common
+    directory as the first worktree; when discovery found the working tree, that
+    member's real top level replaces the listed path so the clone path and main
+    worktree agree on what callers configured.
+    """
     anchor = members[0]
     cwd = anchor.toplevel
     ceiling = os.path.dirname(cwd)
@@ -1091,6 +1098,18 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     if not listed:
         return degraded("failed")
     first = listed[0]
+    if not first.bare and os.path.realpath(first.path) == common:
+        # A submodule or a separate-git-dir clone lists its admin directory as
+        # the main worktree. Use the discovered working tree that is not a
+        # listed linked worktree; a clone with only a linked worktree discovered
+        # keeps the listed path.
+        linked = {os.path.realpath(item.path) for item in listed[1:]}
+        for member in members:
+            working = os.path.realpath(member.toplevel)
+            if working not in linked:
+                first = replace(first, path=working)
+                listed[0] = first
+                break
     path = first.path
     if not _representable(path):
         return _CloneOutcome(
