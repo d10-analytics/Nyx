@@ -1161,28 +1161,6 @@ class _WindowsBackend:
             metric(sm_cxvirtualscreen), metric(sm_cyvirtualscreen),
         )
 
-    def zoom_out_shortcut(self) -> None:
-        """Press Ctrl+minus."""
-
-        vk_control, vk_oem_minus, keyup = 0x11, 0xBD, 0x2
-        self._send(
-            self._key(vk_control, 0, 0),
-            self._key(vk_oem_minus, 0, 0),
-            self._key(vk_oem_minus, 0, keyup),
-            self._key(vk_control, 0, keyup),
-        )
-        time.sleep(0.2)
-
-    def zoom_out_wheel(self, x: float, y: float) -> None:
-        """Turn the wheel down one notch with Ctrl held, over the point ``(x, y)``."""
-
-        vk_control, keyup, wheel = 0x11, 0x2, 0x0800
-        self.move(x, y)
-        notch = self._mouse(wheel)
-        notch.mi.mouseData = (-120) & 0xFFFFFFFF
-        self._send(self._key(vk_control, 0, 0), notch, self._key(vk_control, 0, keyup))
-        time.sleep(0.2)
-
     def bring_forward(self, pid: int) -> None:
         window = gui_window(pid)
         handle = window.handle
@@ -1612,37 +1590,6 @@ class _MacBackend:
 
         bounds = self.services.CGDisplayBounds(self.services.CGMainDisplayID())
         return Rect(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height)
-
-    def zoom_out_shortcut(self) -> None:
-        """Press Command+minus."""
-
-        command_flag, key_minus = 0x100000, 27
-        self._post_key(key_minus, True, command_flag)
-        self._post_key(key_minus, False, command_flag)
-        time.sleep(0.2)
-
-    def zoom_out_wheel(self, x: float, y: float) -> None:
-        """Scroll down one notch with Command held over ``(x, y)``.
-
-        The event is built from a blank event and typed as a scroll wheel event,
-        because ``CGEventCreateScrollWheelEvent`` is variadic and cannot be
-        called portably through ``ctypes``.
-        """
-
-        self.move(x, y)
-        event = self.services.CGEventCreate(None)
-        if not event:
-            raise DriverError("CGEventCreate returned nothing")
-        k_cg_event_scroll_wheel = 22
-        k_scroll_delta_axis_1, k_scroll_point_delta_axis_1 = 11, 96
-        self.services.CGEventSetType(event, k_cg_event_scroll_wheel)
-        self.services.CGEventSetLocation(event, _CGPoint(x, y))
-        self.services.CGEventSetFlags(event, 0x100000)
-        self.services.CGEventSetIntegerValueField(event, k_scroll_delta_axis_1, -2)
-        self.services.CGEventSetIntegerValueField(event, k_scroll_point_delta_axis_1, -20)
-        self.services.CGEventPost(0, event)
-        self.foundation.CFRelease(event)
-        time.sleep(0.2)
 
     def bring_forward(self, pid: int) -> None:
         script = (
@@ -2202,9 +2149,7 @@ def prepare_board_viewport(
     driver: Any,
     pid: int,
     measure: Callable[[], tuple[float, float, float]],
-    board_point: Callable[[], tuple[float, float]],
     *,
-    minimum_height: float = 300.0,
     minimum_band: float = 80.0,
     timeout: float = 10.0,
     pause: float = 0.25,
@@ -2212,19 +2157,16 @@ def prepare_board_viewport(
     """Give the board a viewport in which a card can be clicked below the page toolbar.
 
     ``measure`` returns ``(viewport width, viewport height, toolbar bottom)`` in
-    CSS pixels.  The window is first placed at a fixed generous size.  When the
-    viewport is still unusable, OS input zooms the page out: the zoom-out
-    shortcut up to three times and, only if the viewport did not change at all,
-    Ctrl/Command+wheel notches over the board up to three times.  The result is
-    usable when the viewport is at least ``minimum_height`` tall and the toolbar
-    bottom leaves ``minimum_band`` CSS pixels above the viewport bottom; any
-    other outcome is a ``DriverError`` carrying every measured step.
+    CSS pixels.  The window is first placed at a fixed generous size.  The
+    viewport is usable when the toolbar bottom leaves at least ``minimum_band``
+    CSS pixels above the viewport bottom; any other outcome is a ``DriverError``
+    carrying every measured step.
     """
 
     steps: list[dict[str, Any]] = []
 
     def usable(state: tuple[float, float, float]) -> bool:
-        return state[1] >= minimum_height and state[1] - state[2] >= minimum_band
+        return state[1] - state[2] >= minimum_band
 
     def settle(limit: float) -> tuple[float, float, float]:
         return settle_measurement(measure, limit, pause)
@@ -2243,28 +2185,12 @@ def prepare_board_viewport(
     record("before", before, frame=before_frame)
     driver.enlarge_window(pid)
     state = settle(timeout)
-    enlarged = state
     record("enlarged", state, frame=frame_list(), requested=list(LARGE_WINDOW_SIZE))
     if not usable(state):
-        for attempt in range(1, 4):
-            driver.zoom_out_shortcut()
-            state = settle(3.0)
-            record(f"shortcut-{attempt}", state)
-            if usable(state):
-                break
-        if not usable(state) and state[:2] == enlarged[:2]:
-            x, y = board_point()
-            for attempt in range(1, 4):
-                driver.zoom_out_wheel(x, y)
-                state = settle(3.0)
-                record(f"wheel-{attempt}", state, pointer=[x, y])
-                if usable(state):
-                    break
-    if not usable(state):
         raise DriverError(
-            "the board has no usable viewport: need a height of at least "
-            f"{minimum_height:g} CSS px with the toolbar bottom {minimum_band:g} px above the "
-            f"viewport bottom; measured steps {json.dumps(steps)}"
+            "the board has no usable viewport after enlarging the window: the toolbar bottom "
+            f"must leave at least {minimum_band:g} CSS px above the viewport bottom; measured "
+            f"steps {json.dumps(steps)}"
         )
     return {
         "steps": steps,
