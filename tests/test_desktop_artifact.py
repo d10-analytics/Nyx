@@ -1760,6 +1760,51 @@ def test_windows_authority_passes_when_input_moves_the_cursor(monkeypatch):
     assert fake.cursor == (60, 60)
 
 
+class _FakeBoardViewportDriver:
+    """A driver double that only reports and enlarges its window."""
+
+    def __init__(self) -> None:
+        self.frame = native_ui.Rect(0.0, 0.0, 800.0, 600.0)
+        self.enlarge_calls = 0
+
+    def window_frame(self, pid: int) -> native_ui.Rect:
+        return self.frame
+
+    def enlarge_window(self, pid: int) -> None:
+        self.enlarge_calls += 1
+        self.frame = native_ui.Rect(0.0, 0.0, *native_ui.LARGE_WINDOW_SIZE)
+
+
+def test_prepare_board_viewport_accepts_the_band_and_rejects_a_covered_board():
+    accepted = _FakeBoardViewportDriver()
+    result = native_ui.prepare_board_viewport(
+        accepted,
+        4242,
+        lambda: (985, 173, 69),
+        timeout=0.0,
+        pause=0.0,
+    )
+    assert [step["step"] for step in result["steps"]] == ["before", "enlarged"]
+    assert result["toolbar_bottom"] == 69
+    assert accepted.enlarge_calls == 1
+
+    rejected = _FakeBoardViewportDriver()
+    with pytest.raises(native_ui.DriverError) as error:
+        native_ui.prepare_board_viewport(
+            rejected,
+            4242,
+            lambda: (985, 173, 100),
+            timeout=0.0,
+            pause=0.0,
+        )
+    assert rejected.enlarge_calls == 1
+    reported, _ = json.JSONDecoder().raw_decode(
+        str(error.value).split("measured steps ", 1)[1]
+    )
+    assert [step["step"] for step in reported] == ["before", "enlarged"]
+    assert reported[-1]["toolbar_bottom"] == 100
+
+
 def test_native_driver_authority_probe_records_the_lane_result(artifact: ArtifactLayout):
     """Record whether this lane grants the driver its authority, printing the result."""
 
