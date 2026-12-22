@@ -413,6 +413,111 @@ def test_configured_folder_symlink_is_followed(tmp_path):
     assert document["folders"] == [{"path": str(link), "status": "ok"}]
 
 
+def document_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from document_strings(key)
+            yield from document_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from document_strings(item)
+
+
+def superproject_with_submodule(root: Path) -> tuple[Path, Path]:
+    """A superproject at ``parent`` with a committed submodule checked out at ``sub``."""
+    source = root / "submodule-source"
+    git(root, "init", "-q", "-b", "main", str(source))
+    commit_file(source, "sub.txt", "one\n", "sub seed")
+    parent = root / "parent"
+    git(root, "init", "-q", "-b", "main", str(parent))
+    commit_file(parent, "parent.txt", "one\n", "parent seed")
+    git(parent, "submodule", "add", "-q", str(source), "sub")
+    git(parent, "commit", "-q", "-m", "add submodule")
+    return parent, parent / "sub"
+
+
+def assert_named_by_working_tree(
+    document: dict[str, Any], working: Path, admin: Path, branch_name: str
+) -> None:
+    working_real = real(working)
+    admin_real = os.path.normcase(real(admin))
+    clone_document = find_clone(document, working)
+    assert clone_document["path"] == working_real
+    assert main_worktree(clone_document)["path"] == working_real
+    assert branch_of(clone_document, branch_name)["checked_out_in"] == [working_real]
+    assert document["diagnostics"] == []
+    assert not any(
+        admin_real in os.path.normcase(text) for text in document_strings(document)
+    )
+    assert any(
+        line.startswith(cli._json_literal(working_real))
+        for line in cli.format_checkouts(document)
+    )
+
+
+def test_submodule_checkout_is_named_by_its_working_tree(tmp_path):
+    parent, submodule = superproject_with_submodule(tmp_path)
+
+    document = collect([parent])
+
+    assert_named_by_working_tree(
+        document, submodule, parent / ".git" / "modules" / "sub", "main"
+    )
+    assert find_clone(document, parent)["path"] == real(parent)
+
+
+def test_separate_git_dir_checkout_is_named_by_its_working_directory(tmp_path):
+    folder = tmp_path / "folder"
+    work = folder / "work"
+    admin = tmp_path / "admin.git"
+    git(
+        tmp_path,
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--separate-git-dir",
+        str(admin),
+        str(work),
+    )
+    commit_file(work, "file.txt", "one\n", "seed")
+
+    document = collect([folder])
+
+    assert_named_by_working_tree(document, work, admin, "main")
+
+
+def test_linked_worktree_sorted_first_with_symlinked_folder_keeps_the_working_tree_as_main(
+    tmp_path,
+):
+    parent, submodule = superproject_with_submodule(tmp_path)
+    linked = parent / "a-linked"
+    git(submodule, "worktree", "add", "-q", str(linked), "-b", "topic")
+    link = tmp_path / "configured-link"
+    link.symlink_to(parent, target_is_directory=True)
+
+    document = collect([link])
+
+    clone_document = find_clone(document, submodule)
+    assert clone_document["path"] == real(submodule)
+    assert main_worktree(clone_document)["path"] == real(submodule)
+    linked_entry = find_worktree(clone_document, linked)
+    assert linked_entry["path"] == real(linked)
+    assert linked_entry["main"] is False
+    paths = [item["path"] for item in clone_document["worktrees"]]
+    assert paths.count(real(linked)) == 1
+    assert paths.count(real(submodule)) == 1
+    assert branch_of(clone_document, "main")["checked_out_in"] == [real(submodule)]
+    assert branch_of(clone_document, "topic")["checked_out_in"] == [real(linked)]
+    assert document["diagnostics"] == []
+    admin_real = os.path.normcase(real(parent / ".git" / "modules" / "sub"))
+    assert not any(
+        admin_real in os.path.normcase(text) for text in document_strings(document)
+    )
+
+
 def test_linked_worktree_of_a_bare_repository_reports_the_bare_directory(tmp_path):
     remote = make_remote(tmp_path)
     folder = tmp_path / "folder"
