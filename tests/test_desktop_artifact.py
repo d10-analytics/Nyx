@@ -1829,15 +1829,6 @@ class NativeClipboardWriteDefect(Exception):
     """A correctly delivered right-click whose write never reached the native clipboard."""
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and os.environ.get("NYX_EXPECTED_NATIVE_HOST") == "macos-15",
-    reason=(
-        "the hosted macos-15 lane's 1024x768 screen leaves the board's sticky toolbar "
-        "covering every card and ignores zoom changes, so no card can be clicked there. "
-        "Run this test with NYX_EXPECTED_NATIVE_HOST unset on a larger macOS display; "
-        "a skip is not evidence."
-    ),
-)
 def test_delivered_card_right_click_copies_path_to_native_clipboard(artifact: ArtifactLayout):
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -1866,16 +1857,13 @@ def test_delivered_card_right_click_copies_path_to_native_clipboard(artifact: Ar
                         _wait_for_cards(page, len(catalog_paths))
                         driver.bring_forward(pid)
                         # The delivered window gives the board only part of its height
-                        # and the page's sticky toolbar can fill that part, so prepare
-                        # the viewport by window management and, if needed, OS zoom.
+                        # and the page's sticky toolbar can fill that part, so enlarge
+                        # the window and require a card band below the toolbar.
                         screen = driver.screen_bounds()
                         window_size = native_ui.prepare_board_viewport(
                             driver,
                             pid,
                             lambda: tuple(page.evaluate(_BOARD_STATE_EXPRESSION)),
-                            lambda: native_ui.find_pointer_base(
-                                driver, page, driver.window_frame(pid), screen
-                            )[:2],
                         )
                         window_size["screen"] = [
                             screen.left, screen.top, screen.width, screen.height
