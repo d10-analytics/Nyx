@@ -1813,6 +1813,149 @@ def test_board_labels_and_toolbar_follow_both_scroll_directions(open_page):
                expanded_toolbar["height"]) < 2
 
 
+def test_short_window_toolbar_is_bounded_and_cards_stay_clickable(open_page):
+    """The bounded toolbar leaves a band and clickable cards in a short window.
+
+    The toolbar scrolls inside its viewport-relative bound and takes the compact
+    brand sizing by window height as well as width. In each capped window it
+    leaves the band below it, Tab reaches the search field inside the toolbar's
+    visible box, ``--toolbar-height`` is the rendered height, and a point on a
+    first-row and a last-row card hit-tests to the card below the toolbar and
+    the sticky heads. A taller short window leaves the toolbar uncapped.
+    """
+    page = open_page(StaticClient(board_payload()))
+    page.evaluate("() => document.fonts.ready.then(() => undefined)")
+    page.locator("#board .card").first.wait_for()
+    first_row_card = page.locator(".board-row").first.locator(".card").first
+    last_row_card = page.locator(".board-row").last.locator(".card").last
+
+    def window_state():
+        """The toolbar's rendered box, the visible area, and the brand size."""
+        return page.evaluate("""() => {
+          const root = document.documentElement;
+          const bar = document.querySelector('.toolbar');
+          const rect = bar.getBoundingClientRect();
+          const offset = parseFloat(getComputedStyle(root)
+            .getPropertyValue('--toolbar-height'));
+          return {
+            height: rect.height, bottom: rect.bottom,
+            barScrollHeight: bar.scrollHeight, barClientHeight: bar.clientHeight,
+            clientHeight: root.clientHeight, offset,
+            logoHeight: getComputedStyle(document.querySelector('.brand-logo')).height,
+          };
+        }""")
+
+    def assert_bounded(window, *, capped):
+        """Assert the toolbar bound and its measured height; return the state."""
+        state = window_state()
+        assert state["clientHeight"] - state["bottom"] >= 80, (window, state)
+        assert abs(state["offset"] - state["height"]) <= 0.5, (window, state)
+        if capped:
+            assert state["barScrollHeight"] > state["barClientHeight"], (window, state)
+        else:
+            assert state["barScrollHeight"] == state["barClientHeight"], (window, state)
+        return state
+
+    def tab_to_search(window):
+        """Tab from the first toolbar control; the search box stays in the toolbar."""
+        start = page.evaluate("""() => {
+          const bar = document.querySelector('.toolbar');
+          bar.scrollTop = 0;
+          const first = [...bar.querySelectorAll('input, button, select, summary, a[href]')]
+            .find((item) => item.getClientRects().length > 0 && !item.disabled
+                            && item.tabIndex >= 0);
+          first.focus({preventScroll: true});
+          return {scrollTop: bar.scrollTop, focused: document.activeElement === first};
+        }""")
+        assert start == {"scrollTop": 0, "focused": True}, (window, start)
+        for _ in range(20):
+            if page.evaluate(
+                "() => document.activeElement === document.querySelector('#filter')"):
+                break
+            page.keyboard.press("Tab")
+        boxes = page.evaluate("""() => {
+          const bar = document.querySelector('.toolbar');
+          const rect = bar.getBoundingClientRect();
+          const search = document.querySelector('#filter').getBoundingClientRect();
+          return {
+            focused: document.activeElement === document.querySelector('#filter'),
+            search: {left: search.left, right: search.right,
+                     top: search.top, bottom: search.bottom},
+            visible: {left: Math.max(rect.left, 0),
+                      right: Math.min(rect.right, window.innerWidth),
+                      top: Math.max(rect.top, 0),
+                      bottom: Math.min(rect.bottom, window.innerHeight)},
+          };
+        }""")
+        assert boxes["focused"], (window, boxes)
+        search, visible = boxes["search"], boxes["visible"]
+        assert (search["left"] >= visible["left"] - 1
+                and search["right"] <= visible["right"] + 1
+                and search["top"] >= visible["top"] - 1
+                and search["bottom"] <= visible["bottom"] + 1), (window, boxes)
+
+    def assert_card_hit(window, card):
+        """Scroll the window to the card and hit-test a point inside the visible area."""
+        hit = page.evaluate("""(card) => {
+          const root = document.documentElement;
+          const bar = document.querySelector('.toolbar').getBoundingClientRect();
+          const heads = [document.querySelector('.board-corner'),
+                         ...document.querySelectorAll('.column-head')]
+            .filter((head) => head !== null);
+          const headHeight = Math.max(0, ...heads.map((head) => head.offsetHeight));
+          const offset = parseFloat(getComputedStyle(root)
+            .getPropertyValue('--toolbar-height')) || 0;
+          const top = Math.max(bar.bottom, offset + headHeight);
+          const left = document.querySelector('#work-item-panel').getBoundingClientRect().right;
+          const before = card.getBoundingClientRect();
+          window.scrollTo(
+            window.scrollX + before.left + before.width / 2 - (left + root.clientWidth) / 2,
+            window.scrollY + before.top + before.height / 2 -
+              (top + root.clientHeight) / 2);
+          const rect = card.getBoundingClientRect();
+          const point = {
+            x: (Math.max(rect.left, left) + Math.min(rect.right, root.clientWidth)) / 2,
+            y: (Math.max(rect.top, top) + Math.min(rect.bottom, root.clientHeight)) / 2,
+          };
+          const found = document.elementFromPoint(point.x, point.y);
+          return {
+            point, top, left, bottom: root.clientHeight,
+            width: Math.min(rect.right, root.clientWidth) - Math.max(rect.left, left),
+            height: Math.min(rect.bottom, root.clientHeight) - Math.max(rect.top, top),
+            rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom},
+            hit: found === null ? null : found.closest('.card') === card,
+          };
+        }""", card.element_handle())
+        assert hit["width"] > 0 and hit["height"] > 0, (window, hit)
+        assert hit["top"] < hit["point"]["y"] < hit["bottom"], (window, hit)
+        assert hit["point"]["x"] > hit["left"], (window, hit)
+        assert hit["hit"] is True, (window, hit)
+
+    for width, height, settings_open in ((985, 173, False), (985, 173, True), (400, 173, False)):
+        window = (width, height, settings_open)
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate(
+            "() => { window.scrollTo(0, 0);"
+            " document.querySelector('#stage-order-editor').open = false; }")
+        page.evaluate(
+            "(open) => { document.querySelector('#stage-order-editor').open = open; }",
+            settings_open)
+        settle_frames(page)
+        state = assert_bounded(window, capped=True)
+        assert state["logoHeight"] == "36px", (window, state)
+        tab_to_search(window)
+        assert_card_hit(window + ("first",), first_row_card)
+        assert_card_hit(window + ("last",), last_row_card)
+
+    page.set_viewport_size({"width": 1421, "height": 305})
+    page.evaluate(
+        "() => { window.scrollTo(0, 0);"
+        " document.querySelector('#stage-order-editor').open = false; }")
+    settle_frames(page)
+    uncapped = assert_bounded((1421, 305, False), capped=False)
+    assert uncapped["logoHeight"] == "60px", uncapped
+
+
 def test_reported_values_and_declared_slots_stay_searchable(open_page, tmp_path):
     _write_package(tmp_path, "Alpha", "Queue", "searchable", STEP_ONE,
                    f"# Searchable\nPackage ID: {STEP_ONE}\nOwner Note: awaiting budget\nClosure: approved\nStatus: zqstatus\nTarget repo: /work/zqtarget\n")
@@ -9894,7 +10037,11 @@ def test_checkouts_attention_pull_request_joins_the_awaiting_merge_words(
 def test_checkouts_attention_items_move_by_keyboard_to_their_destination(
     open_page, attention_checkouts
 ):
-    """Enter on an item opens, unfolds and focuses what it names, in view."""
+    """Enter on an item opens, unfolds and focuses what it names, in view.
+
+    In a narrow window the toolbar is taller than a fixed clearance, so the
+    focused destination clears the toolbar's measured height.
+    """
     document = attention_checkouts.document
     page, double = open_attention_checkouts(open_page, attention_checkouts, document)
 
@@ -9992,6 +10139,41 @@ def test_checkouts_attention_items_move_by_keyboard_to_their_destination(
     page.locator('li[data-code="target_repo_missing"] .checkouts-attention-words').click()
     assert focused_checkouts_target(page) == before
     playwright.expect(page.locator("#checkouts")).to_be_visible()
+
+    # In a narrow window the toolbar is taller than a fixed gap would clear, so
+    # a destination under it must scroll clear of the toolbar's measured height.
+    page.set_viewport_size({"width": 520, "height": 800})
+    settle_frames(page)
+    item = attention_item(page, "branch_unpushed")
+    destination = page.locator('tr.checkouts-clone-branch[data-branch="topic-a"]')
+    assert destination.is_visible()
+    bar_bottom = page.evaluate(
+        "() => document.querySelector('.toolbar').getBoundingClientRect().bottom")
+    assert bar_bottom > 128, bar_bottom
+    start_top = (128 + bar_bottom) / 2
+    page.evaluate(
+        """([destination, startTop]) => {
+          const rect = destination.getBoundingClientRect();
+          window.scrollTo(window.scrollX, window.scrollY + rect.top - startTop);
+        }""",
+        [destination.element_handle(), start_top])
+    settle_frames(page)
+    start = page.evaluate(
+        """(destination) => {
+          const rect = destination.getBoundingClientRect();
+          const bar = document.querySelector('.toolbar').getBoundingClientRect();
+          return {top: rect.top, bar: bar.bottom};
+        }""",
+        destination.element_handle())
+    assert 128 < start["top"] < start["bar"], start
+    control = item.locator("button")
+    control.evaluate("node => node.focus({preventScroll: true})")
+    assert control.evaluate("node => node === document.activeElement")
+    assert destination.evaluate("node => node !== document.activeElement")
+    page.keyboard.press("Enter")
+    target = focused_checkouts_target(page)
+    assert (target["branch"], target["cls"]) == ("topic-a", "checkouts-clone-branch")
+    assert focused_inside_viewport(page)
 
     # Without a finished stage, the policy item is words and no control.
     serve_checkouts(page, double, attention_checkouts.document_no_finished)
