@@ -94,6 +94,7 @@ from .models import (
     CHECKOUTS_DIGEST_OMITTED,
     CHECKOUTS_SCHEMA_VERSION,
     OPERATIONS,
+    PATCH_FLOOR,
     PULL_REQUEST_LIST_CAP,
     ProtocolError,
     _keys,
@@ -111,6 +112,7 @@ from .models import (
     natural_key,
     prerequisite_main_fact,
     repository_sort_key,
+    version_parts,
     worktree_sort_key,
 )
 from .state import (
@@ -126,11 +128,6 @@ from .state import (
 CALL_CAP_SECONDS = 10.0
 MAX_PARALLEL_CLONES = 8
 GIT_FLOOR = (2, 36)
-# Git before this release hashes a binary change in ``patch-id`` without its
-# object IDs, so two different changes to one binary file get the same patch ID.
-# It also has ``patch-id --verbatim``, which the patch rungs need to tell
-# changes apart exactly.
-PATCH_FLOOR = (2, 39)
 OWN_COMMIT_CAP = 2000
 COMPARISON_CAP = 5000
 SHARED_RANGE_CAP = 5000
@@ -156,7 +153,6 @@ FIRST_PARENT_LIMIT = 5000
 
 _ON_WINDOWS = os.name == "nt"
 _VERSION_LINE = re.compile(r"git version (?P<version>[0-9]+(?:\.[0-9]+)+\S*)")
-_NUMERIC_PREFIX = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 _CONFIG_PATTERN = (
     r"^(remote\..*\.(url|promisor)|extensions\.partialclone|url\..*\.insteadof"
     r"|core\.sshcommand)$"
@@ -513,16 +509,9 @@ def _parse_version(output: bytes) -> str | None:
     return match.group("version") if match else None
 
 
-def _at_least(version: str | None, floor: tuple[int, ...]) -> bool:
-    numeric = _NUMERIC_PREFIX.match(version) if version is not None else None
-    if numeric is None:
-        return False
-    parts = tuple(int(part) for part in numeric.group(0).split("."))
-    return parts[: len(floor)] >= floor
-
-
-def _meets_floor(version: str) -> bool:
-    return _at_least(version, GIT_FLOOR)
+def _meets_floor(version: str | None) -> bool:
+    parts = version_parts(version)
+    return parts is not None and parts[: len(GIT_FLOOR)] >= GIT_FLOOR
 
 
 # ---------------------------------------------------------------------------
@@ -2475,8 +2464,10 @@ def _verdict_settings(scratch: str, version: str | None) -> _VerdictSettings:
     """The pinned options, the overlay and the git-version gate of the patch rungs.
 
     The paths name files that never exist, inside the collection's scratch
-    directory, so no attributes or grafts file can be read.
+    directory, so no attributes or grafts file can be read. Patch rungs are
+    enabled only when the version parses and reaches the shared floor.
     """
+    parts = version_parts(version)
     return _VerdictSettings(
         pinned=(
             "--no-replace-objects",
@@ -2490,7 +2481,7 @@ def _verdict_settings(scratch: str, version: str | None) -> _VerdictSettings:
             "GIT_ATTR_NOSYSTEM": "1",
             "GIT_NO_LAZY_FETCH": "1",
         },
-        patch_rungs=_at_least(version, PATCH_FLOOR),
+        patch_rungs=parts is not None and parts[: len(PATCH_FLOOR)] >= PATCH_FLOOR,
         scratch=scratch,
     )
 
@@ -4820,7 +4811,7 @@ def collect_checkouts(
         runner = _GitRunner(executable, deadline_ns, call_cap_seconds)
         version_outcome = runner.run(["--version"])
         version = _parse_version(version_outcome.out) if version_outcome.ok else None
-        if version is not None and _meets_floor(version):
+        if _meets_floor(version):
             git_state = {"status": "available", "version": version}
         else:
             git_state = {"status": "too_old", "version": version}

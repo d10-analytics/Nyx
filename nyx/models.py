@@ -593,11 +593,17 @@ CHECKOUTS_DIGEST_OMITTED = ("checkouts_digest", "observed_at")
 # A clone lists at most this many local branches; beyond it the clone is
 # reported as ``too_many_branches`` and none of its branches is examined.
 CHECKOUT_BRANCH_CAP = 100
+# Git before this release hashes a binary change in ``patch-id`` without its
+# object IDs, so two different changes to one binary file get the same patch ID.
+# It also has ``patch-id --verbatim``, which the patch rungs need to tell
+# changes apart exactly.
+PATCH_FLOOR = (2, 39)
 
 _NUMBER_RUN = re.compile(r"([0-9]+)")
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _GIT_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+\S*")
+_VERSION_PARTS = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 _CHECKOUTS_KEYS = frozenset(
@@ -786,8 +792,6 @@ _PULL_REQUEST_STATES = frozenset({"open", "merged", "closed"})
 PULL_REQUEST_LIST_CAP = 10
 _COMPARISON_KEYS = frozenset({"basis", "relation", "ahead", "behind", "objects_from"})
 _COMPARISON_BASES = frozenset({"live", "recorded", "cached"})
-_VERDICT_PATCH_FLOOR = (2, 39)
-_NUMERIC_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _VERDICT_BASE_KEYS = frozenset({"name", "sha", "basis", "objects_from"})
 _VERDICT_KEYS = frozenset({"state", "rung", "reason", "pull_request"})
 _VERDICT_STATES = frozenset({"merged", "not_merged", "unknown"})
@@ -829,6 +833,14 @@ def _path_name(path: str) -> str:
     """The last component of a path, splitting on both separators on every host."""
     parts = [part for part in re.split(r"[/\\]", path) if part]
     return parts[-1] if parts else path
+
+
+def version_parts(text: str | None) -> tuple[int, ...] | None:
+    """Return the dotted numeric prefix of ``text`` as integers, else ``None``."""
+    match = _VERSION_PARTS.match(text) if text is not None else None
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group(0).split("."))
 
 
 def code_status_text(fields: Mapping[str, Any]) -> str:
@@ -1181,11 +1193,8 @@ def _verdict_state(verdict: Mapping[str, Any]) -> tuple[str, Any]:
 
 
 def _git_below_patch_floor(version: str | None) -> bool:
-    numeric = _NUMERIC_VERSION.match(version) if version is not None else None
-    if numeric is None:
-        return False
-    parts = tuple(int(part) for part in numeric.group(0).split("."))
-    return parts[: len(_VERDICT_PATCH_FLOOR)] < _VERDICT_PATCH_FLOOR
+    parts = version_parts(version)
+    return parts is not None and parts[: len(PATCH_FLOOR)] < PATCH_FLOOR
 
 
 def _worktree_not_clean(worktree: Mapping[str, Any]) -> bool:
