@@ -5527,6 +5527,23 @@ def test_git_before_the_patch_fix_skips_the_patch_rungs(tmp_path, monkeypatch):
                if value and name not in {"merged-noff", "split"})
 
 
+@pytest.mark.parametrize(
+    ("version", "patch_rungs"),
+    [
+        ("2.39.0", True),
+        ("2.39.0.windows.1", True),
+        ("2.38.1", False),
+        (None, False),
+        ("not-a-version", False),
+    ],
+)
+def test_the_patch_rungs_need_a_parsed_version_at_the_shared_floor(
+    tmp_path, version, patch_rungs
+):
+    settings = checkouts._verdict_settings(str(tmp_path), version)
+    assert settings.patch_rungs is patch_rungs
+
+
 @pytest.mark.skipif(ON_WINDOWS, reason="the moving stand-in is a shell script")
 def test_a_ref_moved_before_the_merged_listing_cannot_borrow_its_verdict(tmp_path, monkeypatch):
     folder, _remote, work, _worktree = build_verdict_world(tmp_path)
@@ -7521,16 +7538,18 @@ def test_parser_accepts_folded_branches_and_every_outcome_where_it_applies(sampl
     assert models.parse_checkouts(redigest(rederive(shallow_old)))
     old = doc_copy(document)
     set_git_version(old, "2.38.1")
-    assert models.parse_checkouts(redigest(rederive(old)))
+    parsed_old = models.parse_checkouts(redigest(rederive(old)))
+    assert first_clone(parsed_old)["containment"] == "git_too_old"
 
 
 def set_git_version(document: dict[str, Any], version: str, keep: Any = None) -> None:
     """Change the git version and settle the containment outcome of every other clone."""
     document["git"]["version"] = version
-    floor = tuple(int(part) for part in version.split(".")[:2]) < (2, 39)
+    parts = models.version_parts(version)
+    below = parts is not None and parts[: len(models.PATCH_FLOOR)] < models.PATCH_FLOOR
     for item in all_clones(document):
         if item is not keep and item["verdict_base"] is not None and not item["shallow"]:
-            item["containment"] = "git_too_old" if floor else "complete"
+            item["containment"] = "git_too_old" if below else "complete"
 
 
 def only_contained_in(name: str, target: Any):
