@@ -388,7 +388,11 @@ holds the branch, `worktree_not_clean` and `worktree_locked`, cleared by
 cleaning that worktree and unlocking it. A branch held by a linked
 worktree is Removable once that worktree is, because git refuses to delete a
 branch while the worktree exists, and the worktree's own blockers say when
-removing it is safe. A linked worktree's blockers are `not_merged` and
+removing it is safe. A branch held by a worktree Nyx does not list reads
+`worktree_not_clean` until git no longer registers it. That applies to a
+worktree whose path is unrepresentable and to one that another repository
+claims. The `--json` document marks the branch `checkout_skipped`. A linked
+worktree's blockers are `not_merged` and
 `verdict_unknown`, the verdict of the branch it is on, or of its own detached commit;
 `not_clean`; and `locked`, cleared by unlocking it. A worktree's `not_merged` is
 cleared when its work lands on the remote's default branch and a later run sees

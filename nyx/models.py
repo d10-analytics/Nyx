@@ -585,10 +585,10 @@ def parse_catalog(payload: bytes | str | Mapping[str, Any]) -> Catalog:
 
 
 # ---------------------------------------------------------------------------
-# Checkout facts document (schema 12)
+# Checkout facts document (schema 13)
 # ---------------------------------------------------------------------------
 
-CHECKOUTS_SCHEMA_VERSION = 12
+CHECKOUTS_SCHEMA_VERSION = 13
 CHECKOUTS_DIGEST_OMITTED = ("checkouts_digest", "observed_at")
 # A clone lists at most this many local branches; beyond it the clone is
 # reported as ``too_many_branches`` and none of its branches is examined.
@@ -760,6 +760,7 @@ _BRANCH_KEYS = frozenset(
         "name",
         "sha",
         "checked_out_in",
+        "checkout_skipped",
         "upstream",
         "upstream_mismatch",
         "vs_remote",
@@ -1151,6 +1152,7 @@ def _branch(
     for index, path in enumerate(paths):
         _text(path, f"{name}.checked_out_in[{index}]")
     _ordered(paths, natural_key, f"{name}.checked_out_in")
+    _bool(item["checkout_skipped"], f"{name}.checkout_skipped")
     _nullable(item["upstream"], _text, f"{name}.upstream")
     mismatch = _bool(item["upstream_mismatch"], f"{name}.upstream_mismatch")
     _comparison(item["vs_remote"], f"{name}.vs_remote", check=check, nullable=True)
@@ -1228,7 +1230,8 @@ def derive_removable(clone: Mapping[str, Any]) -> dict[str, Any]:
     Branch blockers, in order: ``not_merged``, ``verdict_unknown``,
     ``checked_out_in_main_worktree``, ``worktree_not_clean`` and
     ``worktree_locked`` (the last two for a linked worktree that holds the
-    branch). Linked-worktree blockers, in order: ``not_merged``,
+    branch; ``worktree_not_clean`` also applies when the branch's
+    ``checkout_skipped`` is true). Linked-worktree blockers, in order: ``not_merged``,
     ``verdict_unknown``, ``not_clean``, ``locked``. A worktree takes the verdict
     of the branch it is on, found through its own head when its status is
     ``ok`` and through the branch's ``checked_out_in`` otherwise; a detached one
@@ -1278,7 +1281,9 @@ def derive_removable(clone: Mapping[str, Any]) -> dict[str, Any]:
         holders = [by_path[path] for path in branch["checked_out_in"]]
         if any(path in main_paths for path in branch["checked_out_in"]):
             blockers.append("checked_out_in_main_worktree")
-        if any(_worktree_not_clean(w) for w in holders if not w["main"]):
+        if branch["checkout_skipped"] or any(
+            _worktree_not_clean(w) for w in holders if not w["main"]
+        ):
             blockers.append("worktree_not_clean")
         if any(w["locked"] for w in holders if not w["main"]):
             blockers.append("worktree_locked")

@@ -1062,7 +1062,9 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     A submodule or a clone made with a separate git directory lists its common
     directory as the first worktree; when discovery found the working tree, that
     member's real top level replaces the listed path so the clone path and main
-    worktree agree on what callers configured.
+    worktree agree on what callers configured. A worktree the document omits
+    because its path is unrepresentable or another repository claims it still
+    marks its branch ``checkout_skipped``.
     """
     anchor = members[0]
     cwd = anchor.toplevel
@@ -1170,11 +1172,21 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     worktrees: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
     included: list[_ListedWorktree] = []
+    skipped_branches: set[str] = set()
+
+    def local_branch(item: _ListedWorktree) -> str | None:
+        if item.branch is not None and item.branch.startswith("refs/heads/"):
+            return item.branch[len("refs/heads/") :]
+        return None
+
     for index, item in enumerate(listed):
         if index == 0 and bare:
             continue
+        branch = local_branch(item)
         if not _representable(item.path):
             diagnostics.append({"code": "unrepresentable_path", "path": path})
+            if branch is not None:
+                skipped_branches.add(branch)
             continue
         main = index == 0
         git_directory = (
@@ -1186,6 +1198,8 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
             and not item.prunable
             and _claimed_elsewhere(item.path, git_directory)
         ):
+            if branch is not None:
+                skipped_branches.add(branch)
             continue
         worktrees.append(
             _worktree_document(runner, item, main=main, git_directory=git_directory)
@@ -1195,8 +1209,9 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
 
     checked_out: dict[str, list[str]] = {}
     for item in included:
-        if item.branch is not None and item.branch.startswith("refs/heads/"):
-            checked_out.setdefault(item.branch[len("refs/heads/") :], []).append(item.path)
+        branch = local_branch(item)
+        if branch is not None:
+            checked_out.setdefault(branch, []).append(item.path)
 
     has_remote = remote is not None
     memo: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1228,6 +1243,7 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
                 "name": name,
                 "sha": sha,
                 "checked_out_in": sorted(checked_out.get(name, []), key=natural_key),
+                "checkout_skipped": name in skipped_branches,
                 "upstream": shown_upstream,
                 "upstream_mismatch": (
                     has_remote
