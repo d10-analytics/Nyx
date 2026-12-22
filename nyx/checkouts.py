@@ -143,6 +143,9 @@ CONFIRM_PATH_CAP = 5000
 MERGE_PATH_CAP = 16
 MERGE_FILE_CAP = 1 << 20
 MERGE_RETAIN_CAP = 8 << 20
+# Paths retained across one clone's landing change-set cache before the whole
+# map clears, about 16k paths and roughly 8 MiB of path records.
+CHANGE_SET_PATH_CAP = 16_000
 # The verdict cache keeps at most this many entries; the file stays
 # far below the reader's byte bound because an entry is at most about 190 bytes.
 CACHE_ENTRY_CAP = 8192
@@ -2626,9 +2629,11 @@ class _Ladder:
         self._overlay: dict[str, str | None] = dict(settings.overlay)
         if base.alternate is not None:
             self._overlay["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = base.alternate
-        # The paths each commit or range changes, kept for the clone's whole run so
-        # each is read once.
+        # The paths each commit or range changes, reused while retained; storing
+        # a set that would pass CHANGE_SET_PATH_CAP clears the whole map, so a
+        # cleared key is read again.
         self._change_sets: dict[tuple[str, ...], dict[bytes, _PathChange]] = {}
+        self._change_set_paths = 0
         # File contents read for content merges, kept only within one landing
         # confirmation and below MERGE_RETAIN_CAP, so a blob may be read again.
         self._blobs: dict[str, bytes] = {}
@@ -3132,7 +3137,11 @@ class _Ladder:
                 None if _ZERO_MODE.fullmatch(mode) else (mode, oid)
                 for mode, oid in (matched.group(1, 3), matched.group(2, 4))
             )
+        if self._change_set_paths + len(result) > CHANGE_SET_PATH_CAP:
+            self._change_sets.clear()
+            self._change_set_paths = 0
         self._change_sets[key] = result
+        self._change_set_paths += len(result)
         return result
 
     def _blob(self, oid: bytes) -> bytes:
