@@ -4901,6 +4901,78 @@ def test_a_change_touching_more_paths_than_the_bound_is_unknown_and_unstored(
         assert stored[key] == "patch_equivalent"
 
 
+def change_set_landings_world(tmp_path: Path):
+    """Two branches whose one change is cherry-picked once onto ``trunk``.
+
+    Both landing checks compare against the same base commit, so the second
+    reuses its change set while it stays cached.
+    """
+    folder, _remote, work = small_world(tmp_path)
+    for name in ("alpha", "beta"):
+        git(work, "checkout", "-q", "-b", name, "trunk")
+        commit_file(work, "shared.txt", "one\n", f"{name} adds shared")
+    git(work, "checkout", "-q", "trunk")
+    commit_file(work, "diverged.txt", "x\n")
+    git(work, "cherry-pick", "alpha")
+    git(work, "push", "-q", "origin", "trunk")
+    return folder, work
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="the counting git stand-in is a shell script")
+def test_the_landing_change_set_cache_reuses_below_the_bound_and_clears_above(
+    tmp_path, monkeypatch
+):
+    folder, work = change_set_landings_world(tmp_path)
+    landing = rev(work, "trunk")
+    log = tmp_path / "diff-tree.log"
+    shim = stand_in(
+        tmp_path,
+        "counting-diff-tree",
+        f'case "$*" in *" diff-tree "*) printf "%s\\n" "$*" >> "{log}";; esac',
+    )
+
+    default_verdicts = verdicts_of(find_clone(collect([folder]), work))
+    assert default_verdicts == {
+        "trunk": None,
+        "alpha": MERGED_PATCH,
+        "beta": MERGED_PATCH,
+    }
+
+    def collect_under(bound: int):
+        log.unlink(missing_ok=True)
+        observed: list[tuple[int, int]] = []
+        original = checkouts._Ladder._changes
+
+        def observing_changes(self, key, revisions):
+            result = original(self, key, revisions)
+            observed.append(
+                (sum(len(entry) for entry in self._change_sets.values()), self._change_set_paths)
+            )
+            return result
+
+        with monkeypatch.context() as patched:
+            patched.setattr(checkouts, "CHANGE_SET_PATH_CAP", bound)
+            patched.setattr(checkouts._Ladder, "_changes", observing_changes)
+            with path_with(patched, shim):
+                document = collect([folder])
+        landing_calls = [line for line in log.read_text().splitlines() if landing in line]
+        return verdicts_of(find_clone(document, work)), observed, landing_calls
+
+    reused, large_observed, large_calls = collect_under(100)
+    assert reused == default_verdicts
+    assert len(large_calls) == 1
+    assert large_observed
+    assert all(retained <= 100 for retained, _ in large_observed)
+    assert all(retained == counted for retained, counted in large_observed)
+
+    cleared, small_observed, small_calls = collect_under(1)
+    assert cleared == default_verdicts
+    assert len(small_calls) == 2
+    assert small_observed
+    assert all(retained <= 1 for retained, _ in small_observed)
+    assert all(retained == counted for retained, counted in small_observed)
+
+
 @posix_only
 def test_the_landing_check_runs_no_clone_merge_driver_and_touches_nothing_in_the_clone(
     tmp_path, isolated_git
