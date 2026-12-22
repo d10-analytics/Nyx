@@ -7149,7 +7149,7 @@ def test_world_w_clone_lines_carry_their_availability_right_after_the_path(world
     # A linked worktree line has no availability element.
     [linked] = [item for item in rest if item.startswith("  " + path["wt"] + "  ")]
     assert linked == (
-        f"  {path['wt']}  branch wt  staged 0 unstaged 0 untracked 1 conflicted 0"
+        f'  {path["wt"]}  branch "wt"  staged 0 unstaged 0 untracked 1 conflicted 0'
         "  blocker not_clean"
     )
     # Folder, git and diagnostic lines (none here) never fall between the attention lines.

@@ -12163,7 +12163,7 @@ def test_a_trunk_pushed_after_the_saved_check_moves_the_default_and_base_but_not
     )
     [default] = [element for element in line.split("  ") if element.startswith("default ")]
     assert re.fullmatch(
-        r"default trunk cached equal cached equal tracking recorded ahead "
+        r'default "trunk" cached equal cached equal tracking recorded ahead '
         r"fetched [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z",
         default,
     ), default

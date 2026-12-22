@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -1053,11 +1054,11 @@ def test_clone_line_carries_head_real_counts_and_default_facts(tmp_path, account
 
     elements = line.split("  ")[1:]
     assert elements[0] == "occupied not_on_default_branch,uncommitted_changes"
-    assert elements[1] == "branch feature"
+    assert elements[1] == 'branch "feature"'
     assert elements[2] == "staged 1 unstaged 1 untracked 2 conflicted 0"
     assert elements[3] == "remote off"
     assert elements[4] == "branches cached local-only 1"
-    assert elements[5] == "default trunk cached ahead never fetched"
+    assert elements[5] == 'default "trunk" cached ahead never fetched'
     assert elements[6] == "pr off setting_off"
     assert elements[7] == "removable 0 branches, 0 worktrees"
     assert len(elements) == 8
@@ -1077,7 +1078,7 @@ def test_cached_default_shows_the_fetch_time_once_the_clone_has_fetched(
     line = _line_for(_plain_lines(capsys, "--no-network"), repository)
 
     assert re.fullmatch(
-        r"default trunk cached equal fetched [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z",
+        r'default "trunk" cached equal fetched [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z',
         line.split("  ")[-3],
     )
     assert line.split("  ")[-2] == "pr off setting_off"
@@ -1103,7 +1104,7 @@ def test_conflicted_merge_prints_its_operation_and_conflicted_count(
 
     assert elements[:4] == [
         "occupied uncommitted_changes,operation_in_progress",
-        "branch trunk",
+        'branch "trunk"',
         "staged 0 unstaged 0 untracked 0 conflicted 1",
         "operations merge",
     ]
@@ -1126,7 +1127,7 @@ def test_linked_worktrees_are_indented_lines_under_their_clone(tmp_path, account
     clone_index = lines.index(_line_for(lines, repository))
     linked = _line_for(lines, outside, "  ")
     assert linked == (
-        f"  {cli._json_literal(real(outside))}  branch side  "
+        f'  {cli._json_literal(real(outside))}  branch "side"  '
         "staged 0 unstaged 0 untracked 0 conflicted 0  removable"
     )
     assert _line_for(lines, detached, "  ").split("  ")[2] == f"detached {sha}"
@@ -1202,7 +1203,7 @@ def test_bare_repository_clone_line_has_no_head_or_counts_but_its_worktree_has(
     assert _line_for(lines, remote) == (
         f"{cli._json_literal(real(remote))}  occupied linked_worktrees  no origin remote  removable 0 branches, 0 worktrees"
     )
-    assert _line_for(lines, linked, "  ").split("  ")[2] == "branch trunk"
+    assert _line_for(lines, linked, "  ").split("  ")[2] == 'branch "trunk"'
     assert _line_for(lines, linked, "  ").endswith("  blocker verdict_unknown")
 
 
@@ -1224,7 +1225,7 @@ def test_refused_clone_prints_its_status_instead_of_the_facts(
         f"{cli._json_literal(real(refused))}  unknown  unsafe_ownership"
     )
     assert "no origin remote" not in _line_for(lines, refused)
-    assert "branch trunk" in _line_for(lines, trusted)
+    assert 'branch "trunk"' in _line_for(lines, trusted)
 
 
 def test_tree_filtered_clone_prints_main_failed_and_keeps_remote_and_default(
@@ -1243,7 +1244,7 @@ def test_tree_filtered_clone_prints_main_failed_and_keeps_remote_and_default(
     assert elements[1] == "main failed"
     assert elements[2] == "remote off"
     assert elements[3] == "branches cached local-only 0"
-    assert elements[4].startswith("default trunk cached ")
+    assert elements[4].startswith('default "trunk" cached ')
     assert not any(element.startswith(("branch ", "staged ")) for element in elements)
     assert elements[-1] == "removable 0 branches, 0 worktrees"
 
@@ -1263,7 +1264,7 @@ def test_clone_without_origin_prints_no_origin_remote_and_no_remote_counts(
 
     assert line.split("  ")[1] == "unknown"
     assert line.split("  ")[2:] == [
-        "branch main",
+        'branch "main"',
         "staged 0 unstaged 0 untracked 0 conflicted 0",
         "no origin remote",
         "removable 0 branches, 0 worktrees",
@@ -1313,7 +1314,7 @@ def test_cut_comparison_prints_unknown_after_local_only(tmp_path, account):
     assert elements[1] == "main timed_out"
     assert elements[2] == "remote off"
     assert elements[3] == "branches cached local-only 0 unknown 1"
-    assert elements[4].startswith("default trunk cached equal ")
+    assert elements[4].startswith('default "trunk" cached equal ')
 
 
 def test_a_clone_over_the_branch_cap_prints_only_its_status(tmp_path, account, capsys):
@@ -1387,13 +1388,14 @@ BRANCHES_ELEMENT = re.compile(
     r"(?: unknown (?P<unknown>[0-9]+))?"
 )
 FRESHNESS = r"(?:never fetched|fetched (?P<fetched>" + TIME + "))"
+JSON_STRING = r'"(?:[^"\\]|\\.)*"'
 LIVE_DEFAULT = re.compile(
-    r"default (?P<name>\S+) (?P<remote_basis>live|recorded|cached) (?P<live>[a-z]+) "
-    r"cached (?P<cached>[a-z]+) "
+    r"default (?P<name>" + JSON_STRING + r") (?P<remote_basis>live|recorded|cached) "
+    r"(?P<live>[a-z]+) cached (?P<cached>[a-z]+) "
     r"tracking (?P<tracking_basis>live|recorded|cached) (?P<tracking>[a-z]+) " + FRESHNESS
 )
 CACHED_DEFAULT = re.compile(
-    r"default (?P<name>\S+) cached (?P<cached>[a-z]+) " + FRESHNESS
+    r"default (?P<name>" + JSON_STRING + r") cached (?P<cached>[a-z]+) " + FRESHNESS
 )
 NO_DEFAULT = re.compile(r"no (?P<basis>live|recorded|cached) default")
 
@@ -1408,6 +1410,23 @@ def _module_run(account: Path, *arguments: str) -> subprocess.CompletedProcess[s
         timeout=120,
         check=False,
     )
+
+
+def _run_checkouts_with_stdout_encoding(
+    encoding: str, *arguments: str
+) -> tuple[int, bytes]:
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding=encoding)
+    original = sys.stdout
+    sys.stdout = stream
+    try:
+        code = cli.main(["checkouts", *arguments])
+        stream.flush()
+        captured = buffer.getvalue()
+    finally:
+        sys.stdout = original
+        stream.detach()
+    return code, captured
 
 
 def _relation(comparison: dict | None) -> str:
@@ -1466,7 +1485,7 @@ def _assert_line_matches_document(line: str, group: dict, item: dict) -> dict:
     else:
         found = CACHED_DEFAULT.fullmatch(default)
         assert found, default
-    assert found["name"] == local["name"]
+    assert found["name"] == cli._json_literal(local["name"])
     assert found["cached"] == _relation(local["vs_cached"])
     assert found["fetched"] == fetched
     return {"default": default}
@@ -1563,7 +1582,7 @@ def test_live_plain_lines_follow_the_grammar_and_agree_with_the_document(
 
     assert tail("fetched")[:2] == ["remote live", "branches live local-only 0"]
     assert re.fullmatch(
-        r"default trunk live equal cached equal tracking live equal fetched "
+        r'default "trunk" live equal cached equal tracking live equal fetched '
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z",
         tail("fetched")[2],
     )
@@ -2004,7 +2023,7 @@ def test_no_network_prints_each_saved_check_on_its_own_line_and_matches_the_docu
     assert elements[-5] == f"remote recorded remote_checks_off {check['checked_at']}"
     assert elements[-4] == "branches recorded local-only 1"
     assert re.fullmatch(
-        r"default trunk recorded equal cached equal tracking recorded equal " + FRESHNESS,
+        r'default "trunk" recorded equal cached equal tracking recorded equal ' + FRESHNESS,
         elements[-3],
     )
     assert elements[-2] == f"pr recorded remote_checks_off {lookup['checked_at']}"
@@ -2067,7 +2086,7 @@ def test_a_group_with_no_saved_check_keeps_the_forms_of_an_unchecked_run(
     elements = _document_line(group, item, lines)
     assert elements[-5] == "remote off"
     assert elements[-4] == "branches cached local-only 0"
-    assert re.fullmatch(r"default trunk cached equal " + FRESHNESS, elements[-3])
+    assert re.fullmatch(r'default "trunk" cached equal ' + FRESHNESS, elements[-3])
     assert elements[-2] == "pr off remote_checks_off"
 
 
@@ -2102,16 +2121,76 @@ def test_the_default_element_labels_each_comparison_with_its_own_basis():
     assert elements == [
         "remote recorded remote_checks_off 2026-01-02T03:04:05Z",
         "branches recorded local-only 0",
-        "default trunk cached differs cached equal tracking recorded unknown never fetched",
+        'default "trunk" cached differs cached equal tracking recorded unknown never fetched',
     ]
     item, remote = _clone_document("recorded", "recorded", "cached")
     assert cli._remote_and_default_elements(item, remote)[-1] == (
-        "default trunk recorded differs cached equal tracking cached unknown never fetched"
+        'default "trunk" recorded differs cached equal tracking cached unknown never fetched'
     )
     live, live_remote = _clone_document("live", "live", "live")
     assert cli._remote_and_default_elements(live, live_remote)[-1] == (
-        "default trunk live differs cached equal tracking live unknown never fetched"
+        'default "trunk" live differs cached equal tracking live unknown never fetched'
     )
+
+
+def test_plain_output_quotes_branch_and_default_names_as_json_literals_on_cp1252(
+    tmp_path, account
+):
+    remote = make_remote(tmp_path, branch="分支-fix")
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    repository = clone(remote, folder / "unicode")
+    detached = clone(remote, folder / "detached")
+    sha = git(detached, "rev-parse", "HEAD").stdout.strip()
+    git(detached, "checkout", "-q", "--detach")
+    control = clone(make_remote(tmp_path, "control.git", branch="café-fix"), folder / "control")
+    unborn = folder / "unborn"
+    git(folder, "init", "-q", "-b", "新分支", str(unborn))
+    _configure(tmp_path, [folder])
+
+    code, plain_bytes = _run_checkouts_with_stdout_encoding("cp1252", "--no-network")
+
+    assert code == 0
+    assert b"\\u5206\\u652f-fix" in plain_bytes
+    lines = plain_bytes.decode("cp1252").splitlines()
+    repository_elements = _line_for(lines, repository).split("  ")
+    assert r'branch "\u5206\u652f-fix"' in repository_elements
+    assert any(
+        element.startswith(r'default "\u5206\u652f-fix" ')
+        for element in repository_elements
+    )
+    control_elements = _line_for(lines, control).split("  ")
+    assert r'branch "caf\u00e9-fix"' in control_elements
+    assert any(
+        element.startswith(r'default "caf\u00e9-fix" ') for element in control_elements
+    )
+    assert r'unborn "\u65b0\u5206\u652f"' in _line_for(lines, unborn).split("  ")
+    detached_elements = _line_for(lines, detached).split("  ")
+    assert detached_elements[0] == cli._json_literal(real(detached))
+    assert f"detached {sha}" in detached_elements
+    assert "staged 0 unstaged 0 untracked 0 conflicted 0" in detached_elements
+    assert "removable 0 branches, 0 worktrees" in detached_elements
+    assert any(
+        line.startswith("attention never_fetched ")
+        and cli._json_literal(real(repository)) in line
+        for line in lines
+    )
+
+    json_code, json_bytes = _run_checkouts_with_stdout_encoding(
+        "cp1252", "--json", "--no-network"
+    )
+
+    assert json_code == 0
+    document = models.parse_checkouts(json_bytes.decode("ascii"))
+    items = {
+        item["path"]: item
+        for group in document["repositories"]
+        for item in group["clones"]
+    }
+    assert items[real(repository)]["local_default"]["name"] == "分支-fix"
+    assert items[real(repository)]["worktrees"][0]["head"]["branch"] == "分支-fix"
+    assert items[real(control)]["local_default"]["name"] == "café-fix"
+    assert items[real(unborn)]["worktrees"][0]["head"] == {"branch": "新分支", "sha": None}
 
 
 # ---------------------------------------------------------------------------
@@ -2348,7 +2427,7 @@ def test_plain_output_prints_attention_first_and_the_assigned_clone_of_the_packa
     ]
     assert plain[0] == attention[0]
     [clone_line] = [line for line in plain if line.startswith(path + "  ")]
-    assert clone_line.startswith(f'{path}  assigned "Fictional/Drafts/a"  branch trunk  ')
+    assert clone_line.startswith(f'{path}  assigned "Fictional/Drafts/a"  branch "trunk"  ')
     assert plain.index(clone_line) == len(document["attention"])
 
 

@@ -320,9 +320,13 @@ CHECKOUT_GUIDANCE_MARKERS = {
         "only when no commit Nyx tried matched and the check could not finish",
         "`unreachable`, `not_found`, `authentication_failed`, `timed_out` or `failed`",
         "`branches <basis> local-only <n>`",
-        "`default <name> live <relation> cached <relation> tracking live <relation> "
-        "fetched <time>`",
-        "`default <name> cached <relation> fetched <time>`",
+        '`branch "<name>"`',
+        '`unborn "<name>"`',
+        "The branch, unborn and default names are JSON strings, like paths",
+        '`分支-fix` prints as `"\\u5206\\u652f-fix"` and `café-fix` as `"caf\\u00e9-fix"`',
+        '`default "<name>" live <relation> cached <relation> tracking live <relation> '
+        'fetched <time>`',
+        '`default "<name>" cached <relation> fetched <time>`',
         "`never fetched`",
         "`no live default`",
         "`no cached default`",
