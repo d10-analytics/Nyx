@@ -866,6 +866,18 @@ class ReferenceCompletenessTests(unittest.TestCase):
         hidden = VALID_SPEC_V3.replace(section, f"```\n{section}\n```")
         self.assertIn(f"missing required section: {section}", self.validate(hidden))
 
+    def test_closure_preflight_and_matrix_only_in_a_fence_are_missing(self) -> None:
+        preflight = "## Closure preflight"
+        hidden = VALID_SPEC_V3.replace(preflight, f"```\n{preflight}\n```", 1)
+        self.assertIn(f"missing required section: {preflight}", self.validate(hidden))
+        matrix = "## Closure matrix"
+        self.assertIn(matrix, VALID_SPEC)
+        hidden = VALID_SPEC.replace(matrix, f"```\n{matrix}\n```", 1)
+        self.assertIn(
+            f"Critique contract 2 spec is missing required section: {matrix}",
+            self.validate(hidden),
+        )
+
     def test_verification_header_only_in_a_fence_is_missing(self) -> None:
         header = spec_validation.VERIFICATION_MATRIX_HEADER
         hidden = VALID_SPEC_V3.replace(header, f"```\n{header}\n```", 1)
