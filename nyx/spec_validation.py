@@ -14,10 +14,14 @@ sibling parsers.
 Text inside a fenced code block is content, never a heading, required section,
 definition, duplicate or criterion; ranges and IDs in it still count as
 citations, and outside the finished stages a fence left open is an error.  A
-package in Done, Archive or Reference keeps only the range rules that applied
-before dotted and open-question ranges existed and skips the excerpt-closure
-check; every other package, including one whose stage cannot be read, is
-checked in full, and an excerpt that cites a closure finding is rejected.
+package in Done, Archive or Reference is checked only for the ``through``,
+``to`` and dash range forms, not the dotted or open-question ranges, and skips
+the excerpt-closure check.  When the fence-aware check of such a package reports
+errors, it is checked once more with code-fence detection switched off; if that
+reading is clean the package is valid, so a stray fence marker cannot invalidate
+a finished package.  Every other package, including one whose stage cannot be
+read, is checked in full, and an excerpt that cites a closure finding is
+rejected.
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ from .spec_body import (
     collect_definitions,
     criterion_contract_refs,
     explicit_authority_path,
+    fence_detection_disabled,
     fenced_lines,
     parse_tasks,
     section_body,
@@ -640,7 +645,33 @@ def _validate_spec_lines(
     spec_root: Path,
     non_package_folders: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Validate already-read specification lines through the shared owner."""
+    """Validate already-read specification lines through the shared owner.
+
+    A finished package whose fence-aware errors vanish when code-fence
+    detection is off is valid: its fences are unbalanced, not its content.
+    """
+    errors = _validate_spec_lines_once(spec_path, lines, spec_root, non_package_folders)
+    if not errors:
+        return errors
+    try:
+        lifecycle = package_lifecycle(spec_path, spec_root, non_package_folders)
+    except ValueError:
+        return errors
+    if lifecycle not in FINISHED_LIFECYCLES:
+        return errors
+    with fence_detection_disabled():
+        plain = _validate_spec_lines_once(
+            spec_path, lines, spec_root, non_package_folders
+        )
+    return errors if plain else []
+
+
+def _validate_spec_lines_once(
+    spec_path: Path,
+    lines: list[str],
+    spec_root: Path,
+    non_package_folders: frozenset[str] = frozenset(),
+) -> list[str]:
     errors: list[str] = []
     unfenced = _unfenced(lines)
 
