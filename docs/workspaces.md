@@ -200,6 +200,7 @@ These familiar stage directory names are common choices, not a required set:
 | `In_Progress` | In Progress | Track implementation underway. |
 | `Needs_Fixes` | Needs Fixes | Collect work requiring corrections. |
 | `Awaiting_Retrospective` | Awaiting Retrospective | Review completed work and lessons. |
+| `Awaiting_Closeout` | Awaiting Closeout | Hold work that passed retrospective until it is merged and closed out. |
 | `Done` | Done | Keep completed specifications. |
 | `Archive` | Archive | Retain work outside the active workflow. |
 

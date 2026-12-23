@@ -29,8 +29,8 @@ with a generated value.
 Markdown formatting; write `Branch: not applicable — <reason>` when the target
 is not a Git checkout. The validator requires exactly one `Branch:` line once
 `Closure: approved` is recorded and in Queue, In_Progress, `.pipeline`,
-Needs_Fixes and Awaiting_Retrospective. `Proposed branch:` is retired and
-rejected in every stage.
+Needs_Fixes, Awaiting_Retrospective and Awaiting_Closeout.
+`Proposed branch:` is retired and rejected in every stage.
 
 ## Objective
 
