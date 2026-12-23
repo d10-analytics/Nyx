@@ -32,6 +32,14 @@ is not a Git checkout. The validator requires exactly one `Branch:` line once
 Needs_Fixes, Awaiting_Retrospective and Awaiting_Closeout.
 `Proposed branch:` is retired and rejected in every stage.
 
+## Authoring rules
+
+Write every stable ID in full: the validator rejects a range written with
+`through`, `to`, a dash or dots between two IDs. Write a literal pipe in a table
+cell as `\|`. Restate a review correction in task-facing text instead of citing
+its label: a task excerpt carries neither a closure finding nor a design-review
+label.
+
 ## Objective
 
 <Observable outcome and why it matters.>
