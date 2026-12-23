@@ -24,18 +24,6 @@ from uuid import UUID
 
 SCHEMA_VERSION = 9
 
-LIFECYCLES = frozenset(
-    {
-        "under_development",
-        "queue",
-        "in_progress",
-        "needs_fixes",
-        "awaiting_retrospective",
-        "done",
-        "archive",
-    }
-)
-
 DECLARED_FIELDS = ("title", "target_project", "status")
 REPORTED_FIELD_KEYS = frozenset({"name", "value"})
 MAX_REPORTED_FIELDS = 64
