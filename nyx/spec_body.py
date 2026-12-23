@@ -4,6 +4,18 @@ Pure helpers over the lines of a specification: section bodies, Markdown
 tables, stable-ID definitions and references, task blocks and file-boundary
 rows, and the path helpers the verification rules share.  Depends only on the
 standard library; every function is pure.
+
+Stable IDs fall into the classes ``AC-``, ``AR-``, ``R-``, ``F-``, ``D-``,
+``OPEN-``, ``O-`` and ``CL-``; a reference is found only where no letter,
+digit or hyphen precedes it.  ``CL-`` closure findings are references only and
+never have a definition block.  A range written between two IDs of one class
+(with ``through``, ``to``, a dash or dots) expands to every ID in it; a dotted
+short range such as ``D-01..5`` is recognised but not expanded.  A fenced code
+block is content: ``fenced_lines`` is the one reader that marks fenced lines,
+and every reader here ignores them as headings, rules, fields, definitions,
+table headers and rows while keeping them in the block that holds them.  The
+closure-review section opens no definition.  In a table row, ``\\|`` is a
+literal pipe and separates no cells.
 """
 from __future__ import annotations
 
@@ -16,30 +28,52 @@ ID_PATTERN = re.compile(
 )
 
 
+# One pattern for every range form.  The full form (``end`` set) is tried first;
+# the dotted short range (``short`` set) has bare end digits that follow the
+# dots directly and are not followed by a letter, digit or hyphen.
 STABLE_ID_RANGE = re.compile(
-    r"`?(?P<prefix>AR|AC|R|F|D)-(?P<start>\d+)`?\s*"
-    r"(?:through|to|[-–—])\s*"
-    r"`?(?P=prefix)-(?P<end>\d+)`?",
+    r"`?(?<![A-Za-z0-9-])(?P<prefix>AR|AC|R|F|D|OPEN|O)-(?P<start>\d+)`?\s*"
+    r"(?:"
+    r"(?P<separator>through|to|[-–—]|\.\.\.?|…)\s*"
+    r"`?(?P=prefix)-(?P<end>\d+)`?"
+    r"|"
+    r"(?P<short_separator>\.\.\.?|…)(?P<short>\d+)(?![A-Za-z0-9-])"
+    r")",
     re.IGNORECASE,
 )
+
+DOTTED_SEPARATORS = frozenset({"..", "...", "…"})
 
 
 TASK_HEADING = re.compile(r"^###\s+(T\d+)\s+[—-]\s+(.+?)\s*$")
 
 
-REFERENCE_TOKEN = re.compile(r"(?<![A-Za-z0-9-])((?:AR|R|F|D)-\d+)(?![A-Za-z0-9-])")
+REFERENCE_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9-])((?:AR|AC|R|F|D|OPEN|O|CL)-\d+)(?![A-Za-z0-9-])"
+)
 
 
 # Anchored at column 0: an indented line that begins with an ID is a wrapped
-# continuation or a nested note, never a new definition.
+# continuation or a nested note, never a new definition.  Open questions take
+# digits only; a closure finding is review history and never matches.
 DEFINITION_LINE = re.compile(
     r"^(?:-\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|`)?"
-    r"((?:AC|AR|R|F|D)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)"
+    r"((?:AC|AR|R|F|D)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
+    r"|(?:OPEN|O)-\d+(?![A-Za-z0-9]|-[A-Za-z0-9]))"
     r"(?:\*\*|`)?\s*(?:[—–:-]|$)"
 )
 
 
 TABLE_SEPARATOR = re.compile(r"^\|[\s:|-]+\|\s*$")
+
+
+FENCE_OPENER = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+
+
+CLOSURE_REVIEW_HEADING = "## Closure review"
+
+
+_ESCAPED_PIPE = "\x00"
 
 
 TASK_DEPENDS = re.compile(r"^-\s+Depends on:\s*(.+?)\s*$", re.IGNORECASE)
@@ -69,11 +103,75 @@ def _parse_boundaries(value: str) -> set[str]:
     return {match.strip() for match in re.findall(r"`([^`]+)`", value)}
 
 
+def fenced_lines(lines: list[str]) -> tuple[list[bool], int | None]:
+    """Mark each line that belongs to a fenced code block.
+
+    A fence opens on a line of three or more backticks or tildes at any
+    indentation; a backtick line whose remaining text holds a backtick opens
+    none.  It closes on a line that, with surrounding whitespace removed, is
+    only the opener's character repeated at least as many times.  A fence
+    opened with indentation also closes at the first non-blank column-0 line,
+    which is then read normally.  The opening and closing lines are fenced.
+
+    Returns one flag per line and the 1-based line of a fence still open at the
+    end, or ``None``.
+    """
+    fenced: list[bool] = []
+    marker = ""
+    indented = False
+    opened_at = 0
+    for number, line in enumerate(lines, 1):
+        if marker:
+            stripped = line.strip()
+            if (
+                stripped
+                and set(stripped) == {marker[0]}
+                and len(stripped) >= len(marker)
+            ):
+                marker = ""
+                fenced.append(True)
+                continue
+            if not (indented and stripped and not line[0].isspace()):
+                fenced.append(True)
+                continue
+            marker = ""
+        opener = FENCE_OPENER.match(line)
+        if opener and not (opener.group(2)[0] == "`" and "`" in opener.group(3)):
+            marker = opener.group(2)
+            indented = bool(opener.group(1))
+            opened_at = number
+            fenced.append(True)
+        else:
+            fenced.append(False)
+    return fenced, (opened_at if marker else None)
+
+
+def closure_review_lines(lines: list[str], fenced: list[bool]) -> list[bool]:
+    """Mark the lines of each unfenced ``## Closure review`` section.
+
+    A section runs from its heading to the next unfenced level-2 heading, the
+    boundaries ``section_body`` uses; the next heading itself is not marked.
+    """
+    marked: list[bool] = []
+    inside = False
+    for line, is_fenced in zip(lines, fenced):
+        if not is_fenced:
+            if line.strip() == CLOSURE_REVIEW_HEADING:
+                inside = True
+            elif inside and line.startswith("## "):
+                inside = False
+        marked.append(inside)
+    return marked
+
+
 def parse_tasks(lines: list[str]) -> dict[str, Task]:
     tasks: dict[str, Task] = {}
     current: Task | None = None
     collecting_boundaries = False
-    for line in lines:
+    fenced, _ = fenced_lines(lines)
+    for line, is_fenced in zip(lines, fenced):
+        if is_fenced:
+            continue
         heading = TASK_HEADING.match(line)
         if heading:
             current = Task(heading.group(1))
@@ -113,12 +211,13 @@ def strip_blanks(lines: list[str]) -> list[str]:
 def section_body(lines: list[str], heading: str) -> list[str]:
     body: list[str] = []
     inside = False
-    for line in lines:
-        if line.strip() == heading:
+    fenced, _ = fenced_lines(lines)
+    for line, is_fenced in zip(lines, fenced):
+        if not is_fenced and line.strip() == heading:
             inside = True
             continue
         if inside:
-            if line.startswith("## "):
+            if not is_fenced and line.startswith("## "):
                 break
             body.append(line)
     return strip_blanks(body)
@@ -127,8 +226,9 @@ def section_body(lines: list[str], heading: str) -> list[str]:
 def task_block(lines: list[str], task_id: str) -> list[str]:
     block: list[str] = []
     inside = False
-    for line in lines:
-        heading = TASK_HEADING.match(line)
+    fenced, _ = fenced_lines(lines)
+    for line, is_fenced in zip(lines, fenced):
+        heading = None if is_fenced else TASK_HEADING.match(line)
         if heading:
             if heading.group(1) == task_id:
                 inside = True
@@ -137,22 +237,35 @@ def task_block(lines: list[str], task_id: str) -> list[str]:
             if inside:
                 break
         if inside:
-            if line.startswith(("## ", "### ")):
+            if not is_fenced and line.startswith(("## ", "### ")):
                 break
             block.append(line)
     return strip_blanks(block)
 
 
 def collect_definitions(lines: list[str]) -> dict[str, list[str]]:
-    """Map every `AC-NN`/`D-NN`/`F-NN`/`R-NN`/`AR-NN` ID to its defining block.
+    """Map every stable ID to its defining block.
 
-    A block runs from its column-0 definition line to the next definition,
-    heading, or `---` rule, and keeps any table inside it; a table outside
-    every block is ignored.
+    The IDs are `AC-NN`, `D-NN`, `F-NN`, `R-NN`, `AR-NN` and, with digits only,
+    `OPEN-NN` and `O-NN`; a `CL-NN` closure finding is review history and has
+    no block.  A block runs from its column-0 definition line to the next
+    definition, unfenced heading, or unfenced `---` rule, and keeps any table
+    and any fenced code block inside it; a table outside every block is
+    ignored.  Lines of the closure-review section, up to the next unfenced
+    level-2 heading, open and extend no block.
     """
     definitions: dict[str, list[str]] = {}
     current: str | None = None
-    for line in lines:
+    fenced, _ = fenced_lines(lines)
+    review = closure_review_lines(lines, fenced)
+    for line, is_fenced, in_review in zip(lines, fenced, review):
+        if in_review:
+            current = None
+            continue
+        if is_fenced:
+            if current:
+                definitions[current].append(line.rstrip())
+            continue
         stripped = line.strip()
         if stripped.startswith("#") or stripped == "---":
             current = None
@@ -168,8 +281,15 @@ def collect_definitions(lines: list[str]) -> dict[str, list[str]]:
 
 
 def referenced_ids(text: str) -> list[str]:
+    """Return every cited stable ID once, the IDs of ranges first.
+
+    A range between two IDs of one class expands to every ID in it; a dotted
+    short range contributes only its first ID, through the plain citations.
+    """
     ordered: list[str] = []
     for match in STABLE_ID_RANGE.finditer(text):
+        if match.group("end") is None:
+            continue
         prefix = match.group("prefix").upper()
         start = int(match.group("start"))
         end = int(match.group("end"))
@@ -178,7 +298,7 @@ def referenced_ids(text: str) -> list[str]:
         width = max(len(match.group("start")), len(match.group("end")))
         for number in range(start, end + 1):
             identifier = f"{prefix}-{number:0{width}d}"
-            if identifier not in ordered and not identifier.startswith("AC-"):
+            if identifier not in ordered:
                 ordered.append(identifier)
     for match in REFERENCE_TOKEN.finditer(text):
         identifier = match.group(1)
@@ -215,13 +335,22 @@ def transitive_referenced_ids(
 
 
 def table_rows(lines: list[str], header: str) -> list[list[str]]:
+    """Return the cell lists of the table under an unfenced header line.
+
+    Fenced lines are never a header, separator or row.  A backslash directly
+    before a pipe is a literal pipe, also inside backticks and at the end of a
+    row; it separates no cells and the returned cell holds ``|``.  A row
+    without one splits on every pipe.
+    """
+    fenced, _ = fenced_lines(lines)
     for index, line in enumerate(lines):
-        if line.rstrip() != header:
+        if fenced[index] or line.rstrip() != header:
             continue
         rows: list[list[str]] = []
         candidates = lines[index + 1 :]
+        candidate_fenced = fenced[index + 1 :]
         for offset, candidate in enumerate(candidates):
-            stripped = candidate.rstrip()
+            stripped = "" if candidate_fenced[offset] else candidate.rstrip()
             if not stripped.startswith("|"):
                 if rows:
                     break
@@ -231,11 +360,19 @@ def table_rows(lines: list[str], header: str) -> list[list[str]]:
             if TABLE_SEPARATOR.match(stripped):
                 continue
             following = (
-                candidates[offset + 1].rstrip() if offset + 1 < len(candidates) else ""
+                candidates[offset + 1].rstrip()
+                if offset + 1 < len(candidates) and not candidate_fenced[offset + 1]
+                else ""
             )
             if rows and TABLE_SEPARATOR.match(following):
                 break
-            rows.append([cell.strip() for cell in stripped.strip("|").split("|")])
+            protected = stripped.replace("\\|", _ESCAPED_PIPE)
+            rows.append(
+                [
+                    cell.strip().replace(_ESCAPED_PIPE, "|")
+                    for cell in protected.strip("|").split("|")
+                ]
+            )
         return rows
     return []
 
@@ -354,7 +491,10 @@ def boundary_rows(lines: list[str], task_id: str) -> list[str]:
     heading_emitted = ""
     header: list[str] = []
     header_emitted = False
+    fenced, _ = fenced_lines(section)
     for index, line in enumerate(section):
+        if fenced[index]:
+            continue
         stripped = line.rstrip()
         if stripped.startswith("### "):
             heading = stripped
@@ -365,7 +505,11 @@ def boundary_rows(lines: list[str], task_id: str) -> list[str]:
             continue
         if TABLE_SEPARATOR.match(stripped):
             continue
-        following = section[index + 1] if index + 1 < len(section) else ""
+        following = (
+            section[index + 1]
+            if index + 1 < len(section) and not fenced[index + 1]
+            else ""
+        )
         if TABLE_SEPARATOR.match(following.rstrip()):
             header = [stripped, following.rstrip()]
             header_emitted = False
