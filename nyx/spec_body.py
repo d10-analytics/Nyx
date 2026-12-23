@@ -113,9 +113,30 @@ def fenced_lines(lines: list[str]) -> tuple[list[bool], int | None]:
     opened with indentation also closes at the first non-blank column-0 line,
     which is then read normally.  The opening and closing lines are fenced.
 
-    Returns one flag per line and the 1-based line of a fence still open at the
-    end, or ``None``.
+    A fence that is never closed hides nothing: only its opening line is
+    fenced, and the lines after it are read again as ordinary text, so any
+    fence that follows is recognised on its own.
+
+    Returns one flag per line and the 1-based line of the first fence left
+    open, or ``None``.
     """
+    fenced: list[bool] = []
+    first_open: int | None = None
+    start = 0
+    while True:
+        flags, opened_at = _scan_fences(lines[start:])
+        if opened_at is None:
+            fenced.extend(flags)
+            return fenced, first_open
+        opened_at += start
+        if first_open is None:
+            first_open = opened_at
+        fenced.extend(flags[: opened_at - start])
+        start = opened_at
+
+
+def _scan_fences(lines: list[str]) -> tuple[list[bool], int | None]:
+    """Scan ``lines`` once; return the flags and the line of a fence left open."""
     fenced: list[bool] = []
     marker = ""
     indented = False

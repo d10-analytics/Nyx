@@ -11,13 +11,14 @@ specification lines and the lifecycle name.  The module reads no environment
 variable, never writes, and depends only on the standard library and the two
 sibling parsers.
 
-Text inside a fenced code block is content, never a heading, required section,
-definition, duplicate or criterion; ranges and IDs in it still count as
-citations, and outside the finished stages a fence left open is an error.  A
-package in Done, Archive or Reference keeps only the range rules that applied
-before dotted and open-question ranges existed and skips the excerpt-closure
-check; every other package, including one whose stage cannot be read, is
-checked in full, and an excerpt that cites a closure finding is rejected.
+Text inside a closed fenced code block is content, never a heading, required
+section, definition, duplicate or criterion; ranges and IDs in it still count as
+citations.  A fence that is never closed hides nothing in any stage; outside the
+finished stages it is reported as an error.  A package in Done, Archive or
+Reference is checked only for the ``through``, ``to`` and dash range forms, not
+the dotted or open-question ranges, and skips the excerpt-closure check; every
+other package, including one whose stage cannot be read, is checked in full, and
+an excerpt that cites a closure finding is rejected.
 """
 from __future__ import annotations
 
