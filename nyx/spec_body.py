@@ -20,9 +20,6 @@ literal pipe and separates no cells.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -106,22 +103,6 @@ def _parse_boundaries(value: str) -> set[str]:
     return {match.strip() for match in re.findall(r"`([^`]+)`", value)}
 
 
-_FENCE_DETECTION: ContextVar[bool] = ContextVar("fence_detection", default=True)
-
-
-@contextmanager
-def fence_detection_disabled() -> Iterator[None]:
-    """Make ``fenced_lines`` mark nothing, for every reader, until exit.
-
-    The previous setting is restored on exit, including on an exception.
-    """
-    token = _FENCE_DETECTION.set(False)
-    try:
-        yield
-    finally:
-        _FENCE_DETECTION.reset(token)
-
-
 def fenced_lines(lines: list[str]) -> tuple[list[bool], int | None]:
     """Mark each line that belongs to a fenced code block.
 
@@ -133,11 +114,8 @@ def fenced_lines(lines: list[str]) -> tuple[list[bool], int | None]:
     which is then read normally.  The opening and closing lines are fenced.
 
     Returns one flag per line and the 1-based line of a fence still open at the
-    end, or ``None``.  While ``fence_detection_disabled`` is active no line is
-    fenced and no fence is open.
+    end, or ``None``.
     """
-    if not _FENCE_DETECTION.get():
-        return [False] * len(lines), None
     fenced: list[bool] = []
     marker = ""
     indented = False
