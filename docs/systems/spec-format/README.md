@@ -44,13 +44,7 @@ README is narrative only.
   package, the rule that rejects a closure finding cited in a task excerpt, and
   the lifecycle-folder rules. A package in Done, Archive or Reference is exempt
   from the dotted-range, open-question-range, excerpt-closure and unclosed-fence
-  checks and is checked only for the `through`, `to` and dash range forms. When
-  the fence-aware check of such a package reports errors, it is checked once
-  more with code-fence detection switched off (`fence_detection_disabled` in
-  `nyx/spec_body.py`, which makes `fenced_lines` mark nothing and is restored on
-  exit); if that reading is clean the package is valid, otherwise the fence-aware
-  errors are returned, so a stray fence marker cannot invalidate a finished
-  package. Every other
+  checks and keeps the older `through`, `to` and dash range rules; every other
   stage, including one that cannot be read, is checked in full. Its public names are `validate_spec`,
   `validate_package`, `validate_package_attachments` and `package_lifecycle`.
 - `package_lifecycle`, `validate_spec` and `validate_package`, the functions
