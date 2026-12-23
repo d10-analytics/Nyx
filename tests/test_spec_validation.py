@@ -936,6 +936,47 @@ class ReferenceCompletenessTests(unittest.TestCase):
         )
         self.assertEqual([], self.validate(indented))
 
+    def test_finished_stage_retries_without_fence_detection(self) -> None:
+        stray = VALID_SPEC_V3.replace("\n## Requirements\n", "\n```\n## Requirements\n")
+        fenced_only = VALID_SPEC_V3.replace(
+            "\n## Closure preflight",
+            "\n```\n- `D-01` — dup\n## Objective\n```\n## Closure preflight",
+            1,
+        )
+        broken = stray.replace("## Objective\n", "", 1)
+        with spec_body.fence_detection_disabled():
+            self.assertNotEqual([], self.validate(fenced_only, "Queue"))
+        for stage in ("Done", "Archive", "Reference"):
+            with self.subTest(stage=stage):
+                self.assertEqual([], self.validate(VALID_SPEC_V3, stage))
+                self.assertEqual([], self.validate(stray, stage))
+                self.assertEqual([], self.validate(fenced_only, stage))
+                self.assertIn(
+                    "missing required section: ## Objective",
+                    self.validate(broken, stage),
+                )
+        for stage in ("Queue", "In_Progress"):
+            with self.subTest(stage=stage):
+                self.assertIn(
+                    "missing required section: ## Requirements",
+                    self.validate(stray, stage),
+                )
+        with self.assertRaises(RuntimeError), spec_body.fence_detection_disabled():
+            raise RuntimeError
+        self.assertEqual(
+            ([False, True, True, True], None),
+            spec_body.fenced_lines(["a", "```", "b", "```"]),
+        )
+        with spec_body.fence_detection_disabled():
+            self.assertEqual(
+                ([False, False, False, False], None),
+                spec_body.fenced_lines(["a", "```", "b", "```"]),
+            )
+        self.assertEqual(
+            ([False, True, True, True], None),
+            spec_body.fenced_lines(["a", "```", "b", "```"]),
+        )
+
     def test_notes_below_the_ledger_change_no_definition_or_error(self) -> None:
         notes = (
             "\n- **AC-01** — appended note\n- `D-05` — unused\n- `D-01` — repeat\n"
