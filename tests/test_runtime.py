@@ -1331,6 +1331,13 @@ def test_failed_start_cleanup_retains_resistant_worker_until_later_completion():
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert marker.exists()
+        child = None
+        while child is None and time.monotonic() < deadline:
+            with application.workers._lock:
+                if application.workers._children:
+                    child = application.workers._children[0]
+            time.sleep(0.01)
+        assert child is not None
         assert application.workers.active_count == 1
 
         assert application.cleanup_start_failure(time.monotonic() + 0.05) is False
@@ -7336,11 +7343,13 @@ def test_public_stop_timeout_retains_authenticated_cleanup_until_retry():
                     request_thread = threading.Thread(target=request_catalog)
                     request_thread.start()
                     deadline = time.monotonic() + 2
-                    while daemon.workers.active_count == 0 and time.monotonic() < deadline:
+                    while worker_child is None and time.monotonic() < deadline:
+                        with daemon.workers._lock:
+                            if daemon.workers._children:
+                                worker_child = daemon.workers._children[0]
                         time.sleep(0.01)
+                    assert worker_child is not None
                     assert daemon.workers.active_count == 1
-                    with daemon.workers._lock:
-                        worker_child = daemon.workers._children[0]
                     # SIGTERM must be ignored before the stop tears the worker
                     # down; otherwise the interpreter's default disposition kills a
                     # child that has not yet installed its handler, and the premise
