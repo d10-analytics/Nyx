@@ -6565,8 +6565,8 @@ def test_an_uncached_tree_equal_tip_is_decided_before_cached_tips_use_the_budget
     folder, work = cherry_picked_world(tmp_path, names)
     # ``te`` adds two files in one commit; trunk gets them as two separate commits.
     git(work, "checkout", "-q", "-b", "te", "trunk")
-    (work / "te1.txt").write_text("1\n")
-    (work / "te2.txt").write_text("2\n")
+    (work / "te1.txt").write_bytes(b"1\n")
+    (work / "te2.txt").write_bytes(b"2\n")
     git(work, "add", "-A")
     git(work, "commit", "-q", "-m", "te")
     git(work, "checkout", "-q", "trunk")
