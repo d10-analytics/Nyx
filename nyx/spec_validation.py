@@ -10,6 +10,17 @@ specification root explicitly and have no default root;
 specification lines and the lifecycle name.  The module reads no environment
 variable, never writes, and depends only on the standard library and the two
 sibling parsers.
+
+Text inside a fenced code block is content, never a heading, required section,
+definition, duplicate or criterion; ranges and IDs in it still count as
+citations, and outside the finished stages a fence left open is an error.  A
+package in Done, Archive or Reference is checked for ``through``, ``to`` and
+dash ranges, not for dotted or open-question ranges, and skips the
+excerpt-closure check.  Fence reading applies to it too: a stray fence hides
+the lines after it, so other errors can appear although the unclosed-fence
+error is not reported.  Every other package, including one whose stage cannot be
+read, is checked in full, and an excerpt that cites a closure finding is
+rejected.
 """
 from __future__ import annotations
 
@@ -19,14 +30,17 @@ from collections import Counter
 from pathlib import Path
 
 from .spec_body import (
+    DOTTED_SEPARATORS,
     ID_PATTERN,
     STABLE_ID_RANGE,
     Task,
     boundary_paths,
     boundary_rows,
+    closure_review_lines,
     collect_definitions,
     criterion_contract_refs,
     explicit_authority_path,
+    fenced_lines,
     parse_tasks,
     section_body,
     source_path_citations,
@@ -156,6 +170,14 @@ RETROSPECTIVE_READY_LIFECYCLES = frozenset({"awaiting_closeout", "done"})
 # parent folder name.
 LIVE_LIFECYCLES = frozenset({"under_development"}) | BRANCH_GATED_LIFECYCLES
 
+# Finished stages: dotted and open-question ranges, the excerpt-closure check
+# and the unclosed-fence message do not apply; fenced lines are still content.
+# This is not the complement of ``LIVE_LIFECYCLES``: a stage that cannot be read
+# ("") is checked in full.
+FINISHED_LIFECYCLES = frozenset({"done", "archive", "reference"})
+
+CLOSURE_FINDING = re.compile(r"CL-\d+")
+
 # The retired tuple lists the replaced label first, then the deleted one.
 _REPLACED_RETIRED_LABEL = RETIRED_HEADER_LABELS[0]
 
@@ -217,6 +239,46 @@ def _validate_retired_labels(
     return errors
 
 
+def _unfenced(lines: list[str]) -> list[str]:
+    """The lines outside every fenced code block."""
+    fenced, _ = fenced_lines(lines)
+    return [line for line, is_fenced in zip(lines, fenced) if not is_fenced]
+
+
+def _definition_scan_lines(lines: list[str]) -> list[str]:
+    """The unfenced lines outside the closure-review section."""
+    fenced, _ = fenced_lines(lines)
+    review = closure_review_lines(lines, fenced)
+    return [
+        line
+        for line, is_fenced, in_review in zip(lines, fenced, review)
+        if not is_fenced and not in_review
+    ]
+
+
+def _range_errors(text: str, *, finished: bool) -> list[str]:
+    """Report each ranged stable-ID reference the stage does not allow.
+
+    A finished stage reports only the full ranges of the classes that always
+    had a range rule, written with ``through``, ``to`` or a dash.
+    """
+    ranges = []
+    for match in STABLE_ID_RANGE.finditer(text):
+        if finished and (
+            match.group("end") is None
+            or match.group("separator") in DOTTED_SEPARATORS
+            or match.group("prefix").upper() in {"OPEN", "O"}
+        ):
+            continue
+        ranges.append(match.group(0))
+    if not ranges:
+        return []
+    return [
+        "explicit stable-ID expansion is required; ranged "
+        "references found: " + ", ".join(ranges)
+    ]
+
+
 def _validate_sanity_contract(lines: list[str], required: bool = False) -> list[str]:
     errors: list[str] = []
     labels = ("Sanity Recommendation", "Sanity Baseline", "Human Sanity Decision")
@@ -260,7 +322,7 @@ def _validate_sanity_contract(lines: list[str], required: bool = False) -> list[
             f"Human Sanity Decision cannot be PENDING when Status is {status}"
         )
 
-    if VERIFICATION_MATRIX_HEADER not in lines:
+    if VERIFICATION_MATRIX_HEADER not in _unfenced(lines):
         errors.append(
             "sanity-reviewed spec is missing the required verification matrix header"
         )
@@ -309,7 +371,7 @@ def _validate_closure_ledger(lines: list[str], *, required: bool = False) -> lis
         return [f"unsupported Closure ledger version: {version}"]
     body = "\n".join(section_body(lines, "## Closure review"))
     blocks = re.findall(r"^```json\s*\n(.*?)^```\s*$", body, re.MULTILINE | re.DOTALL)
-    if lines.count("## Closure review") != 1 or len(blocks) != 1:
+    if _unfenced(lines).count("## Closure review") != 1 or len(blocks) != 1:
         return ["closure ledger requires one ## Closure review with one JSON block"]
 
     def unique_object(pairs: list[tuple[str, object]]) -> dict:
@@ -584,7 +646,7 @@ def _validate_spec_lines(
 ) -> list[str]:
     """Validate already-read specification lines through the shared owner."""
     errors: list[str] = []
-    text = "\n".join(lines)
+    unfenced = _unfenced(lines)
 
     required_headers = (
         "## Objective",
@@ -599,7 +661,7 @@ def _validate_spec_lines(
         "## Documentation and human materials",
     )
     for header in required_headers:
-        if header not in lines:
+        if header not in unfenced:
             errors.append(f"missing required section: {header}")
 
     critique_contract = metadata_value(lines, "Critique contract")
@@ -608,11 +670,11 @@ def _validate_spec_lines(
         and critique_contract not in SUPPORTED_CRITIQUE_CONTRACTS
     ):
         errors.append(f"unsupported Critique contract marker: {critique_contract}")
-    if critique_contract == "2" and "## Closure matrix" not in lines:
+    if critique_contract == "2" and "## Closure matrix" not in unfenced:
         errors.append(
             "Critique contract 2 spec is missing required section: ## Closure matrix"
         )
-    if critique_contract != "2" and "## Closure preflight" not in lines:
+    if critique_contract != "2" and "## Closure preflight" not in unfenced:
         errors.append("missing required section: ## Closure preflight")
 
     errors.extend(_validate_sanity_contract(lines, required=critique_contract != "2"))
@@ -622,6 +684,10 @@ def _validate_spec_lines(
     except ValueError as error:
         errors.append(str(error))
         lifecycle = ""
+    finished = lifecycle in FINISHED_LIFECYCLES
+    open_fence = fenced_lines(lines)[1]
+    if open_fence is not None and not finished:
+        errors.append(f"unclosed code fence opened at line {open_fence}")
     ledger_required = lifecycle in CLOSURE_GATED_LIFECYCLES or (
         critique_contract != "2"
         and lifecycle != "done"
@@ -635,8 +701,10 @@ def _validate_spec_lines(
         )
     )
 
+    scan_lines = _definition_scan_lines(lines)
+    scan_text = "\n".join(scan_lines)
     definitions: list[str] = []
-    for line in lines:
+    for line in scan_lines:
         definition = re.match(
             r"^(?:- (?:\[ \] )?`((?:R|AR|F|D|AC)-\d+)`|### (T\d+)\b)",
             line,
@@ -649,7 +717,7 @@ def _validate_spec_lines(
     if duplicates:
         errors.append(f"duplicate ID definitions: {', '.join(duplicates)}")
 
-    criteria = set(re.findall(r"^- \[ \] `(AC-\d+)`", text, re.MULTILINE))
+    criteria = set(re.findall(r"^- \[ \] `(AC-\d+)`", scan_text, re.MULTILINE))
     tasks = parse_tasks(lines)
     if not tasks:
         errors.append("no task definitions found")
@@ -691,6 +759,7 @@ def _validate_spec_lines(
                 tasks,
                 criteria,
                 definitions_by_id,
+                finished=finished,
             )
         )
     elif critique_contract is None or critique_contract == "3":
@@ -700,6 +769,7 @@ def _validate_spec_lines(
                 tasks,
                 criteria,
                 definitions_by_id,
+                finished=finished,
             )
         )
 
@@ -841,7 +911,7 @@ def _validate_verification_authorities(
 ) -> list[str]:
     errors: list[str] = []
     section = section_body(lines, "## Verification")
-    if VERIFICATION_MATRIX_HEADER not in section:
+    if VERIFICATION_MATRIX_HEADER not in _unfenced(section):
         return errors
     rows = table_rows(section, VERIFICATION_MATRIX_HEADER)
     if not rows:
@@ -851,7 +921,8 @@ def _validate_verification_authorities(
     for row in rows:
         if len(row) != 8:
             errors.append(
-                f"verification matrix row must have exactly 8 cells; found {len(row)}"
+                f"verification matrix row must have exactly 8 cells; found {len(row)}; "
+                "write a literal pipe in a cell as \\|"
             )
             continue
         lane, authority, command, _stage, _runner, _sandbox, ci_only, push = row
@@ -1049,10 +1120,20 @@ def _validate_task_excerpt_closure(
             + verification
         )
         referenced = transitive_referenced_ids(scope, definitions, task.owns)
-        unresolved = [item for item in referenced if item not in definitions]
+        findings = [item for item in referenced if CLOSURE_FINDING.fullmatch(item)]
+        unresolved = [
+            item
+            for item in referenced
+            if item not in definitions and item not in findings
+        ]
         if unresolved:
             errors.append(
                 f"{task_id} excerpt cites undefined IDs: {', '.join(unresolved)}"
+            )
+        for finding in findings:
+            errors.append(
+                f"{task_id} excerpt cites closure finding {finding}; restate the "
+                "correction in the text that cites it"
             )
     return errors
 
@@ -1062,18 +1143,14 @@ def _validate_critique_contract_two(
     tasks: dict[str, Task],
     criteria: set[str],
     definitions: dict[str, list[str]],
+    *,
+    finished: bool = False,
 ) -> list[str]:
-    errors: list[str] = []
-    text = "\n".join(lines)
-    ranges = [match.group(0) for match in STABLE_ID_RANGE.finditer(text)]
-    if ranges:
-        errors.append(
-            "explicit stable-ID expansion is required; ranged "
-            "references found: " + ", ".join(ranges)
-        )
+    errors = _range_errors("\n".join(lines), finished=finished)
     errors.extend(_validate_verification_authorities(lines, definitions))
     errors.extend(_validate_closure_matrix(lines, tasks, criteria, definitions))
-    errors.extend(_validate_task_excerpt_closure(lines, tasks, definitions))
+    if not finished:
+        errors.extend(_validate_task_excerpt_closure(lines, tasks, definitions))
     return errors
 
 
@@ -1160,16 +1237,11 @@ def _validate_critique_contract_three(
     tasks: dict[str, Task],
     criteria: set[str],
     definitions: dict[str, list[str]],
+    *,
+    finished: bool = False,
 ) -> list[str]:
-    errors: list[str] = []
-    text = "\n".join(lines)
-    ranges = [match.group(0) for match in STABLE_ID_RANGE.finditer(text)]
-    if ranges:
-        errors.append(
-            "explicit stable-ID expansion is required; ranged "
-            "references found: " + ", ".join(ranges)
-        )
-    if "## Closure matrix" in lines:
+    errors = _range_errors("\n".join(lines), finished=finished)
+    if "## Closure matrix" in _unfenced(lines):
         errors.append("traceability is generated; remove stored ## Closure matrix")
     errors.extend(
         _validate_verification_authorities(
@@ -1178,5 +1250,6 @@ def _validate_critique_contract_three(
     )
     errors.extend(_validate_generated_traceability(lines, tasks, criteria, definitions))
     errors.extend(_validate_closure_preflight(lines))
-    errors.extend(_validate_task_excerpt_closure(lines, tasks, definitions))
+    if not finished:
+        errors.extend(_validate_task_excerpt_closure(lines, tasks, definitions))
     return errors

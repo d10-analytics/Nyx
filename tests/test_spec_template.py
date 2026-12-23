@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from nyx import spec_validation
+from nyx.spec_body import closure_review_lines, fenced_lines
 from nyx.spec_header import metadata_values
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "docs" / "template_spec.md"
@@ -27,6 +28,15 @@ _RETIRED_ROW_TEXTS = (
     "Claim: <name",
     "<claim-name>",
     "typed-provenance",
+)
+
+
+_AUTHORING_RULES = (
+    "Write every stable ID in full: the validator rejects a range written with "
+    "`through`, `to`, a dash or dots between two IDs.",
+    "Write a literal pipe in a table cell as `\\|`.",
+    "Restate a review correction in task-facing text instead of citing its label: "
+    "a task excerpt carries neither a closure finding nor a design-review label.",
 )
 
 
@@ -81,6 +91,22 @@ class SpecificationTemplateTests(unittest.TestCase):
             "`Proposed branch:` is retired and rejected in every stage.\n",
             template,
         )
+
+    def test_authoring_rules_are_stated_outside_fences_and_the_ledger(self) -> None:
+        lines = read_template().splitlines()
+        fenced, _ = fenced_lines(lines)
+        review = closure_review_lines(lines, fenced)
+        prose = collapse(
+            "\n".join(
+                line
+                for line, is_fenced, in_review in zip(lines, fenced, review)
+                if not is_fenced and not in_review
+            )
+        )
+        for rule in _AUTHORING_RULES:
+            with self.subTest(rule=rule[:30]):
+                self.assertIn(rule, prose)
+                self.assertIsNone(re.search(r"\b[A-Z]+-\d", rule))
 
     def test_last_paragraph_names_the_ledger_reference_without_a_path(self) -> None:
         last = read_template().rstrip("\n").rsplit("\n\n", 1)[1]
