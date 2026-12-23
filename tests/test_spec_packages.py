@@ -192,28 +192,59 @@ class SpecificationStorageTests(unittest.TestCase):
                 any("package must be under" in e for e in self.check(self.package("Queue", owner)))
             )
 
-    def test_awaiting_retrospective_requires_reports_and_closure_ledger(self) -> None:
-        package = self.package("Awaiting_Retrospective")
+    def test_late_stages_require_reports_and_closure_ledger(self) -> None:
+        for stage, lifecycle, status in (
+            ("Awaiting_Retrospective", "awaiting_retrospective", None),
+            ("Awaiting_Closeout", "awaiting_closeout", "READY"),
+        ):
+            with self.subTest(stage=stage):
+                package = self.package(stage)
+                errors = self.check(package)
+                self.assertIn(f"{lifecycle} package is missing review_report.md", errors)
+                self.assertIn(f"{lifecycle} package is missing merge_summary.md", errors)
+                self.reports(package, status)
+                self.assertEqual([], self.check(package))
+                (package / "spec.md").write_text(VALID_SPEC, encoding="utf-8")
+                self.assertTrue(any("Closure ledger" in e for e in self.check(package)))
+
+    def test_awaiting_closeout_requires_closure_and_sanity_decision(self) -> None:
+        package = self.package("Awaiting_Closeout")
+        self.reports(package, "READY")
+        spec = package / "spec.md"
+        text = spec.read_text(encoding="utf-8")
+        spec.write_text(
+            text.replace("Closure: approved", "Closure: pending").replace(
+                "Human Sanity Decision: AFFIRMED", "Human Sanity Decision: PENDING"
+            ),
+            encoding="utf-8",
+        )
         errors = self.check(package)
-        self.assertIn("awaiting_retrospective package is missing review_report.md", errors)
-        self.assertIn("awaiting_retrospective package is missing merge_summary.md", errors)
-        self.reports(package)
-        self.assertEqual([], self.check(package))
-        (package / "spec.md").write_text(VALID_SPEC, encoding="utf-8")
-        self.assertTrue(any("Closure ledger" in e for e in self.check(package)))
+        self.assertIn("awaiting_closeout package requires Closure: approved", errors)
+        self.assertIn(
+            "awaiting_closeout package requires an affirmative human sanity decision",
+            errors,
+        )
 
     def test_done_requires_ready_but_pending_retro_can_checkpoint(self) -> None:
         package = self.package("Awaiting_Retrospective")
         self.reports(package, "IMPLEMENTATION FINDINGS")
         self.assertEqual([], self.check(package))
-        destination = self.spec_root / "Aurora" / "Done" / "group" / "feature"
-        destination.parent.mkdir(parents=True)
-        package.rename(destination)
-        self.assertIn("Done package requires retrospective Status: READY", self.check(destination))
-        self.reports(destination, "READY")
-        self.assertEqual([], self.check(destination))
-        (destination / "retrospective.md").unlink()
-        self.assertIn("Done package requires a READY retrospective.md", self.check(destination))
+        for stage, lifecycle in (("Awaiting_Closeout", "awaiting_closeout"), ("Done", "done")):
+            destination = self.spec_root / "Aurora" / stage / "group" / "feature"
+            destination.parent.mkdir(parents=True)
+            package.rename(destination)
+            package = destination
+            self.assertIn(
+                f"{lifecycle} package requires retrospective Status: READY",
+                self.check(package),
+            )
+            self.reports(package, "READY")
+            self.assertEqual([], self.check(package))
+            (package / "retrospective.md").unlink()
+            self.assertIn(
+                f"{lifecycle} package requires a READY retrospective.md", self.check(package)
+            )
+            self.reports(package, "IMPLEMENTATION FINDINGS")
 
     def test_new_done_cannot_use_legacy_contract_to_skip_approval(self) -> None:
         package = self.package("Done")
@@ -227,7 +258,7 @@ class SpecificationStorageTests(unittest.TestCase):
         self.assertIn("done package requires Closure: approved", self.check(package))
 
     def test_permanent_artifact_gate_applies_to_file_and_directory_intake(self) -> None:
-        for stage in ("Awaiting_Retrospective", "Done"):
+        for stage in ("Awaiting_Retrospective", "Awaiting_Closeout", "Done"):
             package = self.package(stage)
             self.reports(package, "READY")
             self.assertEqual([], self.check(package))
@@ -249,7 +280,7 @@ class SpecificationStorageTests(unittest.TestCase):
         )
 
     def test_declared_attachments_are_permanent_in_late_stages(self) -> None:
-        for stage in ("Awaiting_Retrospective", "Done"):
+        for stage in ("Awaiting_Retrospective", "Awaiting_Closeout", "Done"):
             package = self.package(stage)
             self.reports(package, "READY")
             self.attach(
@@ -325,6 +356,8 @@ class SpecificationStorageTests(unittest.TestCase):
         package = self.package(stage)
         if stage == "Awaiting_Retrospective":
             self.reports(package)
+        elif stage == "Awaiting_Closeout":
+            self.reports(package, "READY")
         return package
 
     def test_branch_header_required_in_active_stages_and_restorable(self) -> None:
@@ -334,6 +367,7 @@ class SpecificationStorageTests(unittest.TestCase):
             (".pipeline", ".pipeline"),
             ("Needs_Fixes", "needs_fixes"),
             ("Awaiting_Retrospective", "awaiting_retrospective"),
+            ("Awaiting_Closeout", "awaiting_closeout"),
         ):
             with self.subTest(stage=stage):
                 package = self.stage_package(stage)
@@ -547,6 +581,7 @@ class SpecificationStorageTests(unittest.TestCase):
             (".pipeline", ".pipeline"),
             ("Needs_Fixes", "needs_fixes"),
             ("Awaiting_Retrospective", "awaiting_retrospective"),
+            ("Awaiting_Closeout", "awaiting_closeout"),
         ):
             with self.subTest(stage=stage):
                 package = self.stage_package(stage)
