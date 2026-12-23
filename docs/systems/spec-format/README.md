@@ -42,10 +42,12 @@ README is narrative only.
   `not applicable — <reason>` grammar, then `branch_name_is_lexical`), the
   retired-label rule that rejects the retired relationship rows in a live
   package, the rule that rejects a closure finding cited in a task excerpt, and
-  the lifecycle-folder rules. A package in Done, Archive or Reference is exempt
-  from the dotted-range, open-question-range, excerpt-closure and unclosed-fence
-  checks and keeps the older `through`, `to` and dash range rules; every other
-  stage, including one that cannot be read, is checked in full. Its public names are `validate_spec`,
+  the lifecycle-folder rules. A package in Done, Archive or Reference is checked
+  for `through`, `to` and dash ranges. It is not checked for dotted ranges,
+  open-question ranges or excerpt closure. It gets no unclosed-fence error, but
+  fence reading still applies. A stray fence hides the lines after it, so other
+  errors can appear. Every other stage, including one that cannot be read, is
+  checked in full. Its public names are `validate_spec`,
   `validate_package`, `validate_package_attachments` and `package_lifecycle`.
 - `package_lifecycle`, `validate_spec` and `validate_package`, the functions
   that determine a package's stage folder, take the specification root

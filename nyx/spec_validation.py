@@ -14,10 +14,13 @@ sibling parsers.
 Text inside a fenced code block is content, never a heading, required section,
 definition, duplicate or criterion; ranges and IDs in it still count as
 citations, and outside the finished stages a fence left open is an error.  A
-package in Done, Archive or Reference keeps only the range rules that applied
-before dotted and open-question ranges existed and skips the excerpt-closure
-check; every other package, including one whose stage cannot be read, is
-checked in full, and an excerpt that cites a closure finding is rejected.
+package in Done, Archive or Reference is checked for ``through``, ``to`` and
+dash ranges, not for dotted or open-question ranges, and skips the
+excerpt-closure check.  Fence reading applies to it too: a stray fence hides
+the lines after it, so other errors can appear although the unclosed-fence
+error is not reported.  Every other package, including one whose stage cannot be
+read, is checked in full, and an excerpt that cites a closure finding is
+rejected.
 """
 from __future__ import annotations
 
@@ -168,7 +171,7 @@ RETROSPECTIVE_READY_LIFECYCLES = frozenset({"awaiting_closeout", "done"})
 LIVE_LIFECYCLES = frozenset({"under_development"}) | BRANCH_GATED_LIFECYCLES
 
 # Finished stages: dotted and open-question ranges, the excerpt-closure check
-# and the unclosed-fence check do not apply.  This is not the complement of
+# and the unclosed-fence message do not apply; fenced lines are still content.  This is not the complement of
 # ``LIVE_LIFECYCLES``: a stage that cannot be read ("") is checked in full.
 FINISHED_LIFECYCLES = frozenset({"done", "archive", "reference"})
 
