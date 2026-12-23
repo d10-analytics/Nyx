@@ -555,6 +555,18 @@ class SpecBodyReferenceTests(unittest.TestCase):
             spec_body.collect_definitions(lines),
         )
 
+    def test_open_question_with_a_hyphenated_suffix_has_no_block(self) -> None:
+        lines = [
+            "- `OPEN-01-draft` — suffix",
+            "O-02-note: suffix",
+            "- **O-03-x** — suffix",
+            "- `OPEN-04` — digits only",
+        ]
+        self.assertEqual(
+            {"OPEN-04": ["- `OPEN-04` — digits only"]},
+            spec_body.collect_definitions(lines),
+        )
+
     def test_transitive_exclusion_is_by_ownership_not_by_class(self) -> None:
         definitions = {
             "AC-01": ["- [ ] `AC-01` — owned"],
