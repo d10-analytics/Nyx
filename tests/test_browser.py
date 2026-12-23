@@ -217,6 +217,7 @@ STAGE_ROWS = (
     ("In_Progress", "in_progress", "In Progress", "In Progress package"),
     ("Needs_Fixes", "needs_fixes", "Needs Fixes", "Needs Fixes package"),
     ("Awaiting_Retrospective", "awaiting_retrospective", "Awaiting Retrospective", "Awaiting Retrospective package"),
+    ("Awaiting_Closeout", "awaiting_closeout", "Awaiting Closeout", "Awaiting Closeout package"),
     ("Done", "done", "Done", "Done target"),
     ("Archive", "archive", "Archive", "Archive package"),
 )
@@ -4655,7 +4656,7 @@ def test_successful_changed_poll_clears_previous_error_and_installs(open_page):
     assert client.calls == 3
 
 
-def test_real_producer_renders_all_seven_rows_and_hidden_done_prerequisite_keeps_no_rail(
+def test_real_producer_renders_every_stage_row_and_hidden_done_prerequisite_keeps_no_rail(
     open_page, tmp_path,
 ):
     root = tmp_path / "seven-stages"
@@ -4671,7 +4672,7 @@ def test_real_producer_renders_all_seven_rows_and_hidden_done_prerequisite_keeps
     assert client.fetch_catalog().as_dict()["terminal_stages"] == []
     ordered_rows = sorted(STAGE_ROWS)
     assert page.locator(".row-head").all_text_contents() == [label for _, _, label, _ in ordered_rows]
-    assert page.locator("#board .card").count() == 7
+    assert page.locator("#board .card").count() == len(STAGE_ROWS)
     assert page.locator(".board-row").evaluate_all(
         "rows => rows.map(row => [row.dataset.lifecycle, row.querySelector('.card-title')?.textContent])"
     ) == [[stage, title] for stage, _, _, title in ordered_rows]
@@ -5293,7 +5294,7 @@ def test_digest_consistent_invalid_terminal_policy_keeps_last_valid_board(open_p
             timeout=15000
         )
 
-    assert page.locator("#board .card").count() == 7
+    assert page.locator("#board .card").count() == len(STAGE_ROWS)
     assert page.locator(".row-head").all_text_contents() == [
         label for _stage, _lifecycle, label, _title in sorted(STAGE_ROWS)
     ]
@@ -5371,7 +5372,7 @@ def test_browser_rejects_each_malformed_inventory_class_before_replacing_board(
             timeout=15000
         )
 
-    assert page.locator("#board .card").count() == 7
+    assert page.locator("#board .card").count() == len(STAGE_ROWS)
     assert page.locator('.card[data-package-path="Fictional/Done/package"]').count() == 1
     assert page.locator("#refresh").count() == 0
 

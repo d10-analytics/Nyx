@@ -48,6 +48,7 @@ LIFECYCLE_DIRECTORIES = {
     "Queue": "queue",
     "In_Progress": "in_progress",
     "Awaiting_Retrospective": "awaiting_retrospective",
+    "Awaiting_Closeout": "awaiting_closeout",
     "Done": "done",
     "Needs_Fixes": "needs_fixes",
     "Archive": "archive",
@@ -126,8 +127,27 @@ CLOSURE_INVARIANT_CLASSES = {
 
 
 BRANCH_GATED_LIFECYCLES = frozenset(
-    {"queue", "in_progress", ".pipeline", "needs_fixes", "awaiting_retrospective"}
+    {
+        "queue",
+        "in_progress",
+        ".pipeline",
+        "needs_fixes",
+        "awaiting_retrospective",
+        "awaiting_closeout",
+    }
 )
+
+# Stages that always require an approved closure, an affirmative sanity decision
+# and a closure ledger.
+CLOSURE_GATED_LIFECYCLES = frozenset(
+    {"queue", "in_progress", "awaiting_retrospective", "awaiting_closeout"}
+)
+
+# Stages that keep only permanent files and carry the review and merge reports.
+REPORTED_LIFECYCLES = frozenset({"awaiting_retrospective", "awaiting_closeout", "done"})
+
+# Stages that also require a READY retrospective.
+RETROSPECTIVE_READY_LIFECYCLES = frozenset({"awaiting_closeout", "done"})
 
 
 # A package still being written may not keep a retired relationship label; Done,
@@ -602,11 +622,7 @@ def _validate_spec_lines(
     except ValueError as error:
         errors.append(str(error))
         lifecycle = ""
-    ledger_required = lifecycle in {
-        "queue",
-        "in_progress",
-        "awaiting_retrospective",
-    } or (
+    ledger_required = lifecycle in CLOSURE_GATED_LIFECYCLES or (
         critique_contract != "2"
         and lifecycle != "done"
         and (metadata_value(lines, "Closure") or "").lower() == "approved"
@@ -714,7 +730,7 @@ def validate_package(
         lifecycle = package_lifecycle(spec_path, spec_root, non_package_folders)
     except ValueError:
         return errors
-    if lifecycle in {"queue", "in_progress", "awaiting_retrospective"} or (
+    if lifecycle in CLOSURE_GATED_LIFECYCLES or (
         lifecycle == "done" and (contract != "2" or within(spec_path, spec_root))
     ):
         closure = (metadata_value(lines, "Closure") or "").lower()
@@ -740,7 +756,7 @@ def validate_package(
 
     retrospective_path = spec_path.parent / "retrospective.md"
 
-    if lifecycle in {"awaiting_retrospective", "done"}:
+    if lifecycle in REPORTED_LIFECYCLES:
         extras = sorted(
             path.name
             for path in spec_path.parent.iterdir()
@@ -752,16 +768,13 @@ def validate_package(
                 f"{lifecycle} package contains non-permanent artifacts: {', '.join(extras)}"
             )
         errors.extend(validate_package_attachments(spec_path.parent, lines, lifecycle))
-    if within(spec_path, spec_root) and lifecycle in {
-        "awaiting_retrospective",
-        "done",
-    }:
+    if within(spec_path, spec_root) and lifecycle in REPORTED_LIFECYCLES:
         for name in ("review_report.md", "merge_summary.md"):
             if not (spec_path.parent / name).is_file():
                 errors.append(f"{lifecycle} package is missing {name}")
-        if lifecycle == "done":
+        if lifecycle in RETROSPECTIVE_READY_LIFECYCLES:
             if not retrospective_path.is_file():
-                errors.append("Done package requires a READY retrospective.md")
+                errors.append(f"{lifecycle} package requires a READY retrospective.md")
             elif (
                 metadata_value(
                     retrospective_path.read_text(encoding="utf-8").splitlines(),
@@ -769,7 +782,9 @@ def validate_package(
                 )
                 != "READY"
             ):
-                errors.append("Done package requires retrospective Status: READY")
+                errors.append(
+                    f"{lifecycle} package requires retrospective Status: READY"
+                )
     return errors
 
 

@@ -7,6 +7,7 @@
     ["in_progress", "In Progress"],
     ["needs_fixes", "Needs Fixes"],
     ["awaiting_retrospective", "Awaiting Retrospective"],
+    ["awaiting_closeout", "Awaiting Closeout"],
     ["done", "Done"],
     ["archive", "Archive"],
   ];
@@ -14,7 +15,8 @@
   const BOARD_STAGES = new Map([
     ["Under_Development", "under_development"], ["Queue", "queue"],
     ["In_Progress", "in_progress"], ["Needs_Fixes", "needs_fixes"],
-    ["Awaiting_Retrospective", "awaiting_retrospective"], ["Done", "done"],
+    ["Awaiting_Retrospective", "awaiting_retrospective"],
+    ["Awaiting_Closeout", "awaiting_closeout"], ["Done", "done"],
     ["Archive", "archive"],
   ]);
   // These fields are indexed for search. Only the title and target project
