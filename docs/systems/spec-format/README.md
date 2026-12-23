@@ -30,7 +30,9 @@ README is narrative only.
   reader (`fenced_lines`) marks the lines of a fenced code block: a fence opens
   on three or more backticks or tildes at any indentation, closes on the same
   character at least as many times, and an indented fence also ends at the first
-  non-blank column-0 line. Fenced lines never start or end a section, task
+  non-blank column-0 line. A fence that is never closed hides nothing: only its
+  opening line is fenced, later fences are still recognised, and a live stage
+  reports it as an unclosed fence. Fenced lines never start or end a section, task
   block or definition and are never a heading, field, definition, table header
   or row, but they stay in the block that holds them and their IDs still count
   as citations. Lines from the `## Closure review` heading to the next level-2
@@ -44,7 +46,7 @@ README is narrative only.
   package, the rule that rejects a closure finding cited in a task excerpt, and
   the lifecycle-folder rules. A package in Done, Archive or Reference is exempt
   from the dotted-range, open-question-range, excerpt-closure and unclosed-fence
-  checks and keeps the older `through`, `to` and dash range rules; every other
+  checks and is checked only for the `through`, `to` and dash range forms; every other
   stage, including one that cannot be read, is checked in full. Its public names are `validate_spec`,
   `validate_package`, `validate_package_attachments` and `package_lifecycle`.
 - `package_lifecycle`, `validate_spec` and `validate_package`, the functions
