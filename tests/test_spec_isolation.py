@@ -193,6 +193,9 @@ class ValidatorIsolationTests(unittest.TestCase):
             ("dataclasses", "field"),
             ("pathlib", "Path"),
             ("collections", "Counter"),
+            ("collections.abc", "Iterator"),
+            ("contextlib", "contextmanager"),
+            ("contextvars", "ContextVar"),
         }
         for name in MODULES:
             path = Path(spec_validation.__file__).with_name(f"{name}.py")
