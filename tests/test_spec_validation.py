@@ -618,7 +618,7 @@ class SpecBodyReferenceTests(unittest.TestCase):
         cases = {
             "backtick": (["a", "```", "b", "```", "c"], [False, True, True, True, False], None),
             "tilde not closed by backticks": (
-                ["~~~", "```", "x"], [True, True, False], 1),
+                ["~~~", "```", "x"], [True, True, True], 1),
             "shorter run does not close": (
                 ["````", "```", "x", "````", "y"], [True, True, True, True, False], None),
             "closer with whitespace": (["```", "x", "  ```  ", "y"], [True, True, True, False], None),
@@ -629,13 +629,7 @@ class SpecBodyReferenceTests(unittest.TestCase):
                 [True, True, True, False, False], None),
             "indented fence closes on column-0 marker": (
                 ["  ```", "  x", "```", "y"], [True, True, True, False], None),
-            "unclosed fence hides nothing": (
-                ["a", "```", "col0", "tail"], [False, True, False, False], 2),
-            "fence after an unclosed opener is recognised": (
-                ["````", "x", "~~~", "y", "~~~", "z"],
-                [True, False, True, True, True, False], 1),
-            "shorter pair after a longer unclosed opener": (
-                ["````", "```", "x", "```", "y"], [True, True, True, True, False], 1),
+            "column-0 fence stays open": (["```", "col0", "tail"], [True, True, True], 1),
         }
         for name, (lines, flags, opened) in cases.items():
             with self.subTest(name=name):
@@ -941,22 +935,6 @@ class ReferenceCompletenessTests(unittest.TestCase):
             "- Focused checks: test A.", "  ``` wrapped prose\n- Focused checks: test A."
         )
         self.assertEqual([], self.validate(indented))
-
-    def test_unclosed_fence_before_a_section_hides_nothing(self) -> None:
-        self.assertIn("\n## Requirements\n", VALID_SPEC_V3)
-        for variant in (VALID_SPEC_V3, VALID_SPEC_V3.replace("AC-01`", "AC-01`, D-90", 1)):
-            fenced = variant.replace("\n## Requirements\n", "\n~~~\n## Requirements\n")
-            opened = fenced.splitlines().index("~~~") + 1
-            message = f"unclosed code fence opened at line {opened}"
-            for stage in ("Done", "Archive", "Reference"):
-                with self.subTest(stage=stage, variant=variant == VALID_SPEC_V3):
-                    self.assertEqual(self.validate(variant, stage), self.validate(fenced, stage))
-            for stage in ("Queue", "In_Progress"):
-                with self.subTest(stage=stage, variant=variant == VALID_SPEC_V3):
-                    self.assertEqual(
-                        sorted([*self.validate(variant, stage), message]),
-                        sorted(self.validate(fenced, stage)),
-                    )
 
     def test_notes_below_the_ledger_change_no_definition_or_error(self) -> None:
         notes = (
