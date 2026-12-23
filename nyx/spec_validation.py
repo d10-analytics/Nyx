@@ -171,8 +171,9 @@ RETROSPECTIVE_READY_LIFECYCLES = frozenset({"awaiting_closeout", "done"})
 LIVE_LIFECYCLES = frozenset({"under_development"}) | BRANCH_GATED_LIFECYCLES
 
 # Finished stages: dotted and open-question ranges, the excerpt-closure check
-# and the unclosed-fence message do not apply; fenced lines are still content.  This is not the complement of
-# ``LIVE_LIFECYCLES``: a stage that cannot be read ("") is checked in full.
+# and the unclosed-fence message do not apply; fenced lines are still content.
+# This is not the complement of ``LIVE_LIFECYCLES``: a stage that cannot be read
+# ("") is checked in full.
 FINISHED_LIFECYCLES = frozenset({"done", "archive", "reference"})
 
 CLOSURE_FINDING = re.compile(r"CL-\d+")

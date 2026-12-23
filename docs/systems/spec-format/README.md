@@ -22,32 +22,36 @@ README is narrative only.
   expressions they share.
   The stable-ID classes are `AC-`, `AR-`, `R-`, `F-`, `D-`, `OPEN-`, `O-` and
   `CL-`. A reference counts only where no letter, digit or hyphen precedes it.
-  Every class except `CL-` has a column-0 definition block (the open-question
-  classes with digits only); a `CL-` closure finding is review history and has
-  none. A range written with `through`, `to`, a dash or dots between two IDs of
-  one class expands to every ID in it; a dotted short range such as `D-01..5`
-  is recognised and not expanded, so only its first ID is a citation. One fence
-  reader (`fenced_lines`) marks the lines of a fenced code block: a fence opens
-  on three or more backticks or tildes at any indentation, closes on the same
-  character at least as many times, and an indented fence also ends at the first
-  non-blank column-0 line. Fenced lines never start or end a section, task
-  block or definition and are never a heading, field, definition, table header
-  or row, but they stay in the block that holds them and their IDs still count
-  as citations. Lines from the `## Closure review` heading to the next level-2
-  heading open and extend no definition. In a table row `\|` is a literal pipe
-  and the cell holds `|`.
+  Every class except `CL-` has a column-0 definition block. The open-question
+  classes take digits only. A `CL-` closure finding is review history and has no
+  definition block.
+  A range joins two IDs of one class with `through`, `to`, a dash or dots. It
+  expands to every ID in the range. A dotted short range such as `D-01..5` does
+  not expand, so only its first ID is a citation.
+  One reader (`fenced_lines`) marks the lines of a fenced code block. A fence
+  opens on three or more backticks or tildes at any indentation. It closes on
+  the same character, repeated at least as many times. An indented fence also
+  ends at the first non-blank column-0 line.
+  Fenced lines never start or end a section, task block or definition. They are
+  never a heading, field, definition, table header or row. They stay in the
+  block that holds them, and their IDs still count as citations.
+  Lines from the `## Closure review` heading to the next level-2 heading open
+  and extend no definition. In a table row `\|` is a literal pipe, and the cell
+  holds `|`.
 - Owns the package validator in `nyx/spec_validation.py`: the required
   sections, the sanity, closure and critique-contract rules, the verification
   authorities, task and traceability rules, the branch-header check (strict
   `not applicable — <reason>` grammar, then `branch_name_is_lexical`), the
   retired-label rule that rejects the retired relationship rows in a live
   package, the rule that rejects a closure finding cited in a task excerpt, and
-  the lifecycle-folder rules. A package in Done, Archive or Reference is checked
+  the lifecycle-folder rules.
+  A package in Done, Archive or Reference is checked
   for `through`, `to` and dash ranges. It is not checked for dotted ranges,
   open-question ranges or excerpt closure. It gets no unclosed-fence error, but
   fence reading still applies. A stray fence hides the lines after it, so other
-  errors can appear. Every other stage, including one that cannot be read, is
-  checked in full. Its public names are `validate_spec`,
+  errors can appear. Every other stage is checked in full, including a stage
+  that cannot be read.
+  Its public names are `validate_spec`,
   `validate_package`, `validate_package_attachments` and `package_lifecycle`.
 - `package_lifecycle`, `validate_spec` and `validate_package`, the functions
   that determine a package's stage folder, take the specification root
