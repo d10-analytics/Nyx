@@ -34,6 +34,7 @@ from .spec_header import (
 )
 from .state import (
     CompletedStageError,
+    is_reparse_or_link,
     validate_completed_stage_names,
 )
 
@@ -190,14 +191,6 @@ def _catalog_mode_readable(mode: int, *, directory: bool = False) -> bool:
     return True
 
 
-def _catalog_is_reparse(info: os.stat_result) -> bool:
-    """Return whether an entry is a static link or Windows reparse point."""
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(getattr(info, "st_file_attributes", 0) & reparse)
-
-
 def _catalog_is_document_link_name(name: str) -> bool:
     """Return whether a linked entry has a literal Markdown document name."""
     return name.endswith(".md")
@@ -211,7 +204,7 @@ def _catalog_admit_directory(path: Path, *, root: bool = False) -> Path:
         if root:
             raise ValueError("specification root cannot be read") from error
         raise
-    if _catalog_is_reparse(info) or not stat.S_ISDIR(info.st_mode):
+    if is_reparse_or_link(path, info) or not stat.S_ISDIR(info.st_mode):
         if root:
             raise ValueError("specification root cannot be read")
         raise OSError("catalog directory is not a literal directory")
@@ -247,7 +240,7 @@ def _catalog_read_anchor(path: Path) -> tuple[bytes | None, str | None]:
             before = os.lstat(path)
         except OSError:
             return None, "unreadable_anchor"
-        if _catalog_is_reparse(before) or not stat.S_ISREG(before.st_mode):
+        if is_reparse_or_link(path, before) or not stat.S_ISREG(before.st_mode):
             return None, "nonregular_anchor"
         if not _catalog_mode_readable(before.st_mode):
             return None, "unreadable_anchor"
@@ -520,7 +513,7 @@ def _scan_stage(
                 discovery_diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(child_path, spec_root)))
                 complete = False
                 continue
-            if _catalog_is_reparse(child_info):
+            if is_reparse_or_link(child_path, child_info):
                 if _catalog_is_document_link_name(child.name):
                     continue
                 discovery_diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(child_path, spec_root)))
@@ -677,7 +670,7 @@ def _scan_specification_root(spec_root: Path) -> _CatalogScan:
             discovery_diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(spec_root, spec_root)))
             inventory_projects.append({"name": repository.name, "availability": "incomplete"})
             continue
-        if _catalog_is_reparse(repository_info):
+        if is_reparse_or_link(repository_path, repository_info):
             if _catalog_is_document_link_name(repository.name):
                 continue
             discovery_diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(spec_root, spec_root)))
@@ -725,7 +718,7 @@ def _scan_specification_root(spec_root: Path) -> _CatalogScan:
                     )
                     project_inventory["availability"] = "incomplete"
                     continue
-                if _catalog_is_reparse(stage_info):
+                if is_reparse_or_link(stage_path, stage_info):
                     if _catalog_is_document_link_name(directory):
                         continue
                     discovery_diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(repository_path, spec_root)))

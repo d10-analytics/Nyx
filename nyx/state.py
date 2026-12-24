@@ -394,9 +394,11 @@ def resolve_specification_root(value: str | os.PathLike[str]) -> Path:
     try:
         candidate = Path(value)
         canonical = candidate.resolve(strict=True)
-        details = canonical.stat()
+        details = os.lstat(canonical)
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         raise SpecificationRootError("specification root is not usable") from error
+    if is_reparse_or_link(canonical, details):
+        raise SpecificationRootError("specification root is a link or reparse point")
     if not stat.S_ISDIR(details.st_mode):
         raise SpecificationRootError("specification root is not a directory")
     if not os.access(canonical, os.R_OK | os.X_OK):
