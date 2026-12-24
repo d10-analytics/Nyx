@@ -104,7 +104,7 @@ class DesktopClaims:
         # The operation claim serializes admission with legacy setup/start.
         # It is deliberately released only after both long-lived claims are
         # held; the application and recovery claims then span the shell.
-        operation = runtime._operation_lock(self.paths, timeout=0.0)
+        operation = runtime.operation_lock(self.paths, timeout=0.0)
         try:
             if not operation.acquire(blocking=False):
                 raise DesktopUnavailableError(UNAVAILABLE_MESSAGE)
@@ -137,7 +137,7 @@ class DesktopClaims:
         if self.recovery.held:
             self._recovery_blocked = False
             return True
-        operation = runtime._operation_lock(self.paths, timeout=0.0)
+        operation = runtime.operation_lock(self.paths, timeout=0.0)
         try:
             if not operation.acquire(blocking=False):
                 return False
@@ -1340,7 +1340,7 @@ def _report_startup_failure(error: DesktopError) -> None:
     written instead.  The caller's exit status never depends on presentation.
     """
 
-    if state._is_packaged_application():
+    if state.is_packaged_application():
         try:
             _present_startup_failure(str(error))
         except Exception:

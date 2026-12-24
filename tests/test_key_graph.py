@@ -875,7 +875,7 @@ def _running_server(kind: str) -> Iterator[int]:
         instance = server.create_server(provider, port=0)
     else:
         assert kind == "application"
-        instance = server._create_application_server(
+        instance = server.create_application_server(
             provider, port=0, settings_provider=_UnusedSettingsProvider()
         )
     thread = threading.Thread(target=instance.serve_forever, daemon=True)

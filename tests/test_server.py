@@ -24,7 +24,7 @@ from nyx.models import (
     parse_catalog,
     parse_checkouts,
 )
-from nyx.server import CatalogError, _create_application_server, create_server
+from nyx.server import CatalogError, create_application_server, create_server
 from nyx.worker import CatalogWorkerManager
 
 
@@ -182,7 +182,7 @@ class RunningServer:
                 self.application.save_settings = settings.save_settings
 
         def application_server_factory(**kwargs):
-            return _create_application_server(
+            return create_application_server(
                 provider=client,
                 port=kwargs["port"],
                 settings_provider=kwargs["settings_provider"],

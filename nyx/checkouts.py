@@ -80,9 +80,9 @@ from .checkout_join import (
     RemoteFacts,
     SuggestionFacts,
     TargetIndex,
-    _default_names,
     declared_branch_names,
     declared_names_by_repository,
+    default_names,
     folder_suggestions,
     join_branches,
     moved_at_or_after,
@@ -97,9 +97,6 @@ from .models import (
     PATCH_FLOOR,
     PULL_REQUEST_LIST_CAP,
     ProtocolError,
-    _keys,
-    _object,
-    _safe_text,
     branch_sort_key,
     canonical_digest,
     clone_sort_key,
@@ -112,6 +109,9 @@ from .models import (
     natural_key,
     prerequisite_main_fact,
     repository_sort_key,
+    require_keys,
+    require_object,
+    safe_text,
     version_parts,
     worktree_sort_key,
 )
@@ -119,8 +119,8 @@ from .state import (
     DEFAULT_CHECKOUT_GITHUB_LOOKUP,
     ConfigurationObservation,
     StateError,
-    _is_reparse_or_link,
     checkout_cache_path,
+    is_reparse_or_link,
     read_checkout_cache,
     write_checkout_cache,
 )
@@ -481,7 +481,7 @@ def _decode(data: bytes) -> str:
 
 
 def _representable(text: str) -> bool:
-    return _safe_text(text)
+    return safe_text(text)
 
 
 def _lstat(path: str) -> os.stat_result | None:
@@ -627,7 +627,7 @@ def _admits_checkout(path: str) -> bool:
     details = _lstat(path)
     return (
         details is not None
-        and not _is_reparse_or_link(Path(path), details)
+        and not is_reparse_or_link(Path(path), details)
         and stat.S_ISDIR(details.st_mode)
         and _has_git_entry(path)
     )
@@ -1148,8 +1148,8 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
     # A clone beyond the supported size costs this listing and nothing more.
     if len(local) > CHECKOUT_BRANCH_CAP:
         return degraded("too_many_branches")
-    if not all(_safe_text(name) for name in local) or not all(
-        _safe_text(name) for name in cached
+    if not all(safe_text(name) for name in local) or not all(
+        safe_text(name) for name in cached
     ):
         return degraded("failed")
 
@@ -1304,13 +1304,13 @@ def _collect_clone(runner: _GitRunner, members: list[_Identity]) -> _CloneOutcom
 
 
 def _remote_text_safe(remote: tuple[str, str] | None) -> bool:
-    return remote is None or (_safe_text(remote[0]) and _safe_text(remote[1]))
+    return remote is None or (safe_text(remote[0]) and safe_text(remote[1]))
 
 
 def _all_text_safe(value: Any) -> bool:
     """Check every string a clone would emit against the document's text bound."""
     if isinstance(value, str):
-        return _safe_text(value)
+        return safe_text(value)
     if isinstance(value, dict):
         return all(_all_text_safe(item) for item in value.values())
     if isinstance(value, list):
@@ -1491,13 +1491,13 @@ def _parse_listing(data: bytes) -> _LiveAnswer | None:
             target = left[len("ref: ") :]
             if right == "HEAD" and name is None and target.startswith("refs/heads/"):
                 candidate = target[len("refs/heads/") :]
-                name = candidate if _safe_text(candidate) else None
+                name = candidate if safe_text(candidate) else None
         elif _OBJECT_ID.fullmatch(left) and left.strip("0"):
             if right == "HEAD":
                 head = left
             elif right.startswith("refs/heads/"):
                 branch = right[len("refs/heads/") :]
-                if _safe_text(branch):
+                if safe_text(branch):
                     branches[branch] = left
         else:
             return None
@@ -1601,7 +1601,7 @@ def _valid_pull_request(node: Any) -> bool:
         and state in _GITHUB_STATES
         and type(head) is str
         and _OBJECT_ID.fullmatch(head) is not None
-        and _safe_text(node.get("baseRefName"))
+        and safe_text(node.get("baseRefName"))
         and type(node.get("isCrossRepository")) is bool
     )
 
@@ -2156,7 +2156,7 @@ def _pull_requests_record(
                 for pull in pulls
             ]
             for name, pulls in listed.items()
-            if _safe_text(name)
+            if safe_text(name)
         },
     }
 
@@ -3887,7 +3887,7 @@ def _remote_only_base(repository: dict[str, Any]) -> str | None:
     the readable clones' verdict bases give. No name, or several, leave the proof
     without a base.
     """
-    names = _default_names(repository)
+    names = default_names(repository)
     return next(iter(names)) if len(names) == 1 else None
 
 
@@ -4263,7 +4263,7 @@ def _saved_object_id(value: Any) -> str:
 
 
 def _saved_text(value: Any) -> str:
-    if not _safe_text(value):
+    if not safe_text(value):
         raise ProtocolError("checkout cache text is invalid")
     return value
 
@@ -4271,10 +4271,10 @@ def _saved_text(value: Any) -> str:
 def _parse_heads(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
-    record = _object(value, "checkout cache heads")
-    _keys(record, _HEADS_KEYS, "checkout cache heads")
+    record = require_object(value, "checkout cache heads")
+    require_keys(record, _HEADS_KEYS, "checkout cache heads")
     default, head = record["default"], record["head"]
-    branches = _object(record["branches"], "checkout cache branches")
+    branches = require_object(record["branches"], "checkout cache branches")
     return {
         "at": _saved_time(record["at"]),
         "default": None if default is None else _saved_text(default),
@@ -4284,8 +4284,8 @@ def _parse_heads(value: Any) -> dict[str, Any] | None:
 
 
 def _parse_saved_pull_request(value: Any) -> dict[str, Any]:
-    record = _object(value, "checkout cache pull request")
-    _keys(record, _SAVED_PULL_REQUEST_KEYS, "checkout cache pull request")
+    record = require_object(value, "checkout cache pull request")
+    require_keys(record, _SAVED_PULL_REQUEST_KEYS, "checkout cache pull request")
     number, state = record["number"], record["state"]
     if type(number) is not int or number < 1:
         raise ProtocolError("checkout cache pull request number is invalid")
@@ -4302,10 +4302,10 @@ def _parse_saved_pull_request(value: Any) -> dict[str, Any]:
 def _parse_saved_pull_requests(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
-    record = _object(value, "checkout cache pull requests")
-    _keys(record, _SAVED_PULL_REQUESTS_KEYS, "checkout cache pull requests")
+    record = require_object(value, "checkout cache pull requests")
+    require_keys(record, _SAVED_PULL_REQUESTS_KEYS, "checkout cache pull requests")
     by_head: dict[str, list[dict[str, Any]]] = {}
-    for name, raw in _object(record["by_head"], "checkout cache by_head").items():
+    for name, raw in require_object(record["by_head"], "checkout cache by_head").items():
         if type(raw) is not list or len(raw) > PULL_REQUEST_LIST_CAP:
             raise ProtocolError("checkout cache pull request list is invalid")
         by_head[_saved_text(name)] = [_parse_saved_pull_request(item) for item in raw]
@@ -4326,12 +4326,12 @@ def _credible(record: dict[str, Any] | None, now: int) -> dict[str, Any] | None:
 def _parse_remote_checks(value: Any) -> dict[str, dict[str, dict[str, Any] | None]]:
     """The saved remote checks, each member kept only when :func:`_credible`; a
     remote left with no member is omitted. A malformed file is still rejected."""
-    section = _object(value, "checkout cache remote checks")
+    section = require_object(value, "checkout cache remote checks")
     now = int(time.time())
     checks: dict[str, dict[str, dict[str, Any] | None]] = {}
     for key, raw in section.items():
-        record = _object(raw, "checkout cache remote")
-        _keys(record, _REMOTE_KEYS, "checkout cache remote")
+        record = require_object(raw, "checkout cache remote")
+        require_keys(record, _REMOTE_KEYS, "checkout cache remote")
         heads = _parse_heads(record["heads"])
         pull_requests = _parse_saved_pull_requests(record["pull_requests"])
         if heads is None and pull_requests is None:
@@ -4345,7 +4345,7 @@ def _parse_remote_checks(value: Any) -> dict[str, dict[str, dict[str, Any] | Non
 
 def _parse_cache(data: bytes) -> _SavedCache:
     """Validate the cache file strictly; any deviation raises ``ProtocolError``."""
-    document = _object(load_strict_json(data, "checkout cache"), "checkout cache")
+    document = require_object(load_strict_json(data, "checkout cache"), "checkout cache")
     version = document.get("schema_version")
     if (
         set(document) == _RETIRED_CACHE_KEYS
@@ -4353,18 +4353,18 @@ def _parse_cache(data: bytes) -> _SavedCache:
         and version in _RETIRED_CACHE_SCHEMAS
     ):
         return _SavedCache()
-    _keys(document, _CACHE_KEYS, "checkout cache")
+    require_keys(document, _CACHE_KEYS, "checkout cache")
     if type(version) is not int or version != _CACHE_SCHEMA:
         raise ProtocolError("checkout cache schema_version is unsupported")
-    verdicts = _object(document["verdicts"], "checkout cache verdicts")
+    verdicts = require_object(document["verdicts"], "checkout cache verdicts")
     if len(verdicts) > CACHE_ENTRY_CAP:
         raise ProtocolError("checkout cache has too many entries")
     entries: dict[str, tuple[str, int]] = {}
     for key, raw in verdicts.items():
         if _CACHE_KEY.fullmatch(key) is None:
             raise ProtocolError("checkout cache key is invalid")
-        entry = _object(raw, "checkout cache entry")
-        _keys(entry, _CACHE_ENTRY_KEYS, "checkout cache entry")
+        entry = require_object(raw, "checkout cache entry")
+        require_keys(entry, _CACHE_ENTRY_KEYS, "checkout cache entry")
         rung = entry["rung"]
         if type(rung) is not str or rung not in CACHE_RUNGS:
             raise ProtocolError("checkout cache rung is invalid")

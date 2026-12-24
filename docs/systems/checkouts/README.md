@@ -143,6 +143,8 @@ README is narrative only.
   `application-serving` (the checkouts worker kind).
 - The collector's deadline is derived from the worker's own budget; see
   [application-serving invariants](../application-serving/README.md#cross-system-invariants).
+- Link/reparse test: see
+  [account-state invariants](../account-state/README.md#cross-system-invariants).
 - Reuses the catalog byte bound; see
   [catalog invariants](../catalog/README.md#cross-system-invariants).
 - Calls `derive_removable`; see

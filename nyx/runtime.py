@@ -10,7 +10,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -484,12 +483,13 @@ def _paths(
     return state.state_paths(create=create, deadline=deadline, deadline_ns=deadline_ns)
 
 
-def _operation_lock(
+def operation_lock(
     paths: state.StatePaths,
     *,
     timeout: float = LOCK_TIMEOUT,
     deadline: float | None = None,
 ) -> _FileLock:
+    """Return the lock that serializes state-changing operations for ``paths``."""
     return _FileLock(paths.runtime_directory / "operation.lock", timeout=timeout, deadline=deadline)
 
 
@@ -594,39 +594,33 @@ def _write_instance(
     deadline: float,
 ) -> _Metadata:
     data = (json.dumps(instance.as_dict(), sort_keys=True, separators=(",", ":")) + "\n").encode()
-    fd: int | None = None
-    temporary: str | None = None
+    record = _record_path(paths)
     try:
-        _require_deadline(deadline)
-        fd, temporary = tempfile.mkstemp(prefix=".instance.json.", dir=paths.runtime_directory)
-        _require_deadline(deadline)
-        written = 0
-        while written < len(data):
-            _require_deadline(deadline)
-            written += os.write(fd, data[written:])
-        _require_deadline(deadline)
-        os.fsync(fd)
-        os.close(fd)
-        fd = None
-        _require_deadline(deadline)
-        os.replace(temporary, _record_path(paths))
-        temporary = None
-        return _record_snapshot(_record_path(paths))
-    except _ControlTimeoutError as error:
+        state.atomic_replace(
+            paths.runtime_directory,
+            record,
+            data,
+            prefix=".instance.json.",
+            deadline=deadline,
+        )
+    except state.OperationDeadlineError as error:
         raise StartupError("Nyx startup timed out before readiness publication") from error
-    except OSError as error:
+    except (OSError, ValueError, state.ReplaceVerificationError) as error:
+        if isinstance(error, state.ReplaceVerificationError):
+            _discard_record(record)
         raise StartupError("Nyx could not publish readiness") from error
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if temporary is not None:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+    try:
+        return _record_snapshot(record)
+    except OSError as error:
+        _discard_record(record)
+        raise StartupError("Nyx could not publish readiness") from error
+
+
+def _discard_record(record: Path) -> None:
+    try:
+        record.unlink()
+    except OSError:
+        pass
 
 
 def _remove_stale_instance(
@@ -830,16 +824,16 @@ class _ObservedRuntimeTree:
             before = parent.stat_child(name)
         except FileNotFoundError:
             return None
-        if state._is_reparse_or_link(path, before) or not stat.S_ISDIR(before.st_mode):
+        if state.is_reparse_or_link(path, before) or not stat.S_ISDIR(before.st_mode):
             raise state.AccountHomeError("Nyx state directory is not an ordinary directory")
         child = parent.open_child(name, path)
         try:
             after = child.stat_self()
-            if state._is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
+            if state.is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
                 raise state.AccountHomeError(
                     "Nyx state directory is not an ordinary directory"
                 )
-            if state._identity(before) != state._identity(after):
+            if state.stat_identity(before) != state.stat_identity(after):
                 raise state.AccountHomeError("Nyx state directory changed during admission")
             return child
         except BaseException:
@@ -1082,7 +1076,7 @@ def observe_runtime() -> RuntimeObservation:
     paths: state.StatePaths | None = None
     tree: _ObservedRuntimeTree | None = None
     try:
-        paths = state._fixed_state_paths()
+        paths = state.fixed_state_paths()
         tree = _ObservedRuntimeTree(paths)
         admission = tree.open()
         if admission == "absent":
@@ -1685,7 +1679,7 @@ def setup(
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise StartupError("Nyx setup timed out") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         _require_deadline(deadline)
         lease = _lease_lock(paths, timeout=0.0, deadline=deadline)
         if not lease.acquire(blocking=False):
@@ -1698,7 +1692,7 @@ def setup(
                 raise ActiveInstanceError("stop Nyx before changing its specification root")
             return current
         lease.close()
-        return state._save_configuration(
+        return state.persist_configuration(
             paths, root, deadline=deadline, deadline_ns=deadline_ns
         )
 
@@ -1731,7 +1725,7 @@ def start() -> str:
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise StartupError("Nyx startup timed out") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         state.load_configuration(paths)
         _require_deadline(deadline)
         lease = _lease_lock(paths, timeout=0.0, deadline=deadline)
@@ -1804,7 +1798,7 @@ def stop() -> str:
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise ShutdownTimeoutError("Nyx shutdown timed out; ownership was retained") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         _require_deadline(deadline)
         lease_path = paths.runtime_directory / "lease.lock"
         lease_snapshot = _read_metadata(lease_path)
@@ -1839,7 +1833,7 @@ def stop() -> str:
     # or removing state, preserving exclusion from start/setup mutations.
     terminal_absence_seen = False
     while time.monotonic() < deadline:
-        operation = _operation_lock(paths, timeout=0.0, deadline=deadline)
+        operation = operation_lock(paths, timeout=0.0, deadline=deadline)
         probe: _ExistingLock | None = None
         try:
             if not operation.acquire(blocking=False):

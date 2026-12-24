@@ -15,22 +15,22 @@ OWNER = "spec_header.py"
 OWNED_DEFINITIONS = frozenset(
     {
         "_UTF8_BOM",
-        "_HEADER_BYTE_LIMIT",
+        "HEADER_BYTE_LIMIT",
         "_HEADER_CUT_SEPARATORS",
         "_catalog_header_cut",
-        "_catalog_anchor_text",
+        "catalog_anchor_text",
         "_header",
         "read_header",
         "_metadata_value",
         "_metadata_values",
         "metadata_value",
         "metadata_values",
-        "_HEADER_LABELS",
+        "HEADER_LABELS",
         "RETIRED_HEADER_LABELS",
         "_HEADER_FIELD",
         "_CANONICAL_UUID",
-        "_uuid",
-        "_uuid_candidates",
+        "canonical_uuid",
+        "uuid_candidates",
         "_parse_header",
         "parse_header",
     }
@@ -89,7 +89,7 @@ def _code_string_literals(tree: ast.Module) -> set[str]:
 
 def test_header_definitions_have_one_owner() -> None:
     modules = _modules()
-    assert {"_catalog_header_cut", "_uuid", "parse_header"} <= _defined_names(modules[OWNER])
+    assert {"_catalog_header_cut", "canonical_uuid", "parse_header"} <= _defined_names(modules[OWNER])
     stray = {
         module: sorted(found)
         for module, tree in modules.items()
@@ -107,11 +107,11 @@ def test_owner_defines_the_public_names() -> None:
         "metadata_value",
         "metadata_values",
         "branch_name_is_lexical",
-        "_HEADER_BYTE_LIMIT",
-        "_HEADER_LABELS",
+        "HEADER_BYTE_LIMIT",
+        "HEADER_LABELS",
         "_HEADER_FIELD",
-        "_uuid",
-        "_uuid_candidates",
+        "canonical_uuid",
+        "uuid_candidates",
     } <= defined
 
 
@@ -397,7 +397,7 @@ _PARSED_HEADERS = {
 
 
 def test_header_labels_are_the_four_live_rows() -> None:
-    assert spec_header._HEADER_LABELS == HEADER_LABELS
+    assert spec_header.HEADER_LABELS == HEADER_LABELS
     assert HEADER_LABELS == (
         "Package ID", "Program Membership", "Superseded By", "Completion Prerequisite",
     )

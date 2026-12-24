@@ -364,7 +364,7 @@ def _newest_held(candidates: Sequence[tuple[Mapping[str, Any], CloneRefs]], name
     return min(candidates, key=rank)[1].cached[name]
 
 
-def _default_names(repository: Mapping[str, Any]) -> frozenset[str]:
+def default_names(repository: Mapping[str, Any]) -> frozenset[str]:
     """The names a package branch may not take in ``repository``.
 
     The group's known default branch name when there is one; otherwise the
@@ -390,7 +390,7 @@ def package_branch_copies(
 
     The pairs are ``_declared``'s, so only a package whose target resolved to a clone
     or linked worktree of its repository takes part. A package whose branch is one of
-    its repository's ``_default_names`` is returned separately; every other package is
+    its repository's ``default_names`` is returned separately; every other package is
     listed under its branch name, with the remote copy ``_remote_copy`` decides from
     ``remotes`` (``None`` for a group without a remote).
     """
@@ -398,7 +398,7 @@ def package_branch_copies(
     named: dict[int, dict[str, list[dict[str, Any]]]] = {}
     for repository, package in _declared(repositories, packages):
         name = package["branch"]["name"]
-        if name in _default_names(repository):
+        if name in default_names(repository):
             defaults.append(package)
         else:
             named.setdefault(id(repository), {}).setdefault(name, []).append(package)

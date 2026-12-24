@@ -112,7 +112,7 @@ def _is_packaged_application() -> bool:
     decision follows one predicate.
     """
 
-    return state._is_packaged_application()
+    return state.is_packaged_application()
 
 
 def _packaged_executable_roots() -> tuple[Path, ...]:

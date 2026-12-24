@@ -198,7 +198,8 @@ def canonical_digest(
     return sha256(encoded).hexdigest()
 
 
-def _object(value: Any, name: str) -> dict[str, Any]:
+def require_object(value: Any, name: str) -> dict[str, Any]:
+    """Return ``value`` when it is a plain object, else raise ``ProtocolError`` naming ``name``."""
     if type(value) is not dict:
         raise ProtocolError(f"{name} must be an object")
     return value
@@ -212,7 +213,8 @@ def _string(value: Any, name: str, *, nullable: bool = False) -> str | None:
     return value
 
 
-def _keys(value: Mapping[str, Any], expected: frozenset[str], name: str) -> None:
+def require_keys(value: Mapping[str, Any], expected: frozenset[str], name: str) -> None:
+    """Raise ``ProtocolError`` unless ``value`` has exactly the ``expected`` keys."""
     if set(value) != expected:
         raise ProtocolError(f"{name} has an invalid shape")
 
@@ -222,11 +224,11 @@ def _diagnostics(value: Any, name: str) -> tuple[Diagnostic, ...]:
         raise ProtocolError(f"{name} must be a list")
     result: list[Diagnostic] = []
     for index, raw in enumerate(value):
-        item = _object(raw, f"{name}[{index}]")
-        _keys(item, _DIAGNOSTIC_KEYS, f"{name}[{index}]")
+        item = require_object(raw, f"{name}[{index}]")
+        require_keys(item, _DIAGNOSTIC_KEYS, f"{name}[{index}]")
         code = _string(item["code"], f"{name}[{index}].code")
         message = _string(item["message"], f"{name}[{index}].message")
-        if code not in DIAGNOSTIC_CODES or not _safe_text(message):
+        if code not in DIAGNOSTIC_CODES or not safe_text(message):
             raise ProtocolError(f"{name}[{index}] is not a safe diagnostic")
         result.append(Diagnostic(code, message))
     if [(item.code, item.message) for item in result] != sorted(
@@ -242,7 +244,7 @@ def _package_path(value: Any) -> str:
         not path
         or path.startswith("/")
         or "\\" in path
-        or _text_units(path) > MAX_TEXT_UNITS
+        or text_units(path) > MAX_TEXT_UNITS
         or any(
             ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
             for c in path
@@ -278,8 +280,8 @@ def _uuid4(value: Any, name: str, *, nullable: bool = False) -> str | None:
 
 
 def _coverage(value: Any, name: str) -> None:
-    item = _object(value, name)
-    _keys(item, _COVERAGE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _COVERAGE_KEYS, name)
     state = _string(item["state"], f"{name}.state")
     if state not in _COVERAGE_STATES:
         raise ProtocolError(f"{name}.state is invalid")
@@ -287,14 +289,14 @@ def _coverage(value: Any, name: str) -> None:
 
 
 def _component(value: Any, name: str) -> str:
-    if not _safe_component(value):
+    if not safe_component(value):
         raise ProtocolError(f"{name} must be one safe path component")
     return value
 
 
 def _inventory(value: Any) -> tuple[dict[str, Any], set[str], set[tuple[str, str]]]:
-    item = _object(value, "inventory")
-    _keys(item, _INVENTORY_KEYS, "inventory")
+    item = require_object(value, "inventory")
+    require_keys(item, _INVENTORY_KEYS, "inventory")
     projects_value = item["projects"]
     stages_value = item["stages"]
     if type(projects_value) is not list or type(stages_value) is not list:
@@ -304,8 +306,8 @@ def _inventory(value: Any) -> tuple[dict[str, Any], set[str], set[tuple[str, str
     project_names: set[str] = set()
     for index, raw in enumerate(projects_value):
         name = f"inventory.projects[{index}]"
-        project = _object(raw, name)
-        _keys(project, _INVENTORY_PROJECT_KEYS, name)
+        project = require_object(raw, name)
+        require_keys(project, _INVENTORY_PROJECT_KEYS, name)
         project_name = _component(project["name"], f"{name}.name")
         availability = _string(project["availability"], f"{name}.availability")
         if availability not in {"complete", "incomplete"}:
@@ -321,8 +323,8 @@ def _inventory(value: Any) -> tuple[dict[str, Any], set[str], set[tuple[str, str
     stage_pairs: set[tuple[str, str]] = set()
     for index, raw in enumerate(stages_value):
         name = f"inventory.stages[{index}]"
-        stage = _object(raw, name)
-        _keys(stage, _INVENTORY_STAGE_KEYS, name)
+        stage = require_object(raw, name)
+        require_keys(stage, _INVENTORY_STAGE_KEYS, name)
         project_name = _component(stage["project"], f"{name}.project")
         stage_name = _component(stage["stage"], f"{name}.stage")
         availability = _string(stage["availability"], f"{name}.availability")
@@ -355,8 +357,8 @@ def _terminal_stages(value: Any) -> tuple[str, ...]:
 
 
 def _catalog_program(value: Any, name: str) -> str:
-    item = _object(value, name)
-    _keys(item, _CATALOG_PROGRAM_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _CATALOG_PROGRAM_KEYS, name)
     program_id = _uuid4(item["program_id"], f"{name}.program_id")
     title = _string(item["title"], f"{name}.title")
     if not 1 <= len(title) <= 120 or any(
@@ -376,8 +378,8 @@ def _catalog_program(value: Any, name: str) -> str:
 
 
 def _edge(value: Any, name: str) -> dict[str, Any]:
-    item = _object(value, name)
-    _keys(item, _EDGE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _EDGE_KEYS, name)
     target = _uuid4(
         item["target_package_id"], f"{name}.target_package_id", nullable=True
     )
@@ -388,8 +390,8 @@ def _edge(value: Any, name: str) -> dict[str, Any]:
 
 
 def _program(value: Any, name: str) -> tuple[str | None, str | None]:
-    item = _object(value, name)
-    _keys(item, _PROGRAM_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _PROGRAM_KEYS, name)
     program_id = _uuid4(item["program_id"], f"{name}.program_id", nullable=True)
     resolution = _string(item["resolution"], f"{name}.resolution")
     if resolution not in {"not_declared", "resolved", "unknown"}:
@@ -409,8 +411,8 @@ def _relationship(
     value: Any, index: int
 ) -> tuple[str | None, str | None, tuple[dict[str, Any], ...]]:
     name = f"entries[{index}].relationship"
-    item = _object(value, name)
-    _keys(item, _RELATIONSHIP_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _RELATIONSHIP_KEYS, name)
     program_id, program_title = _program(item["program"], f"{name}.program")
     prerequisites_value = item["prerequisites"]
     if type(prerequisites_value) is not list:
@@ -425,25 +427,25 @@ def _relationship(
     return program_id, program_title, prerequisites
 
 
-def _text_units(value: str) -> int:
+def text_units(value: str) -> int:
     """Count a string's length in UTF-16 code units, surrogates included."""
     return sum(2 if ord(character) > 0xFFFF else 1 for character in value)
 
 
-def _safe_text(value: Any, max_units: int = MAX_TEXT_UNITS) -> bool:
+def safe_text(value: Any, max_units: int = MAX_TEXT_UNITS) -> bool:
     """Match browser text safety, measuring length in UTF-16 code units."""
     return (
         type(value) is str
         and bool(value)
         and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value)
-        and _text_units(value) <= max_units
+        and text_units(value) <= max_units
     )
 
 
-def _safe_component(value: Any) -> bool:
+def safe_component(value: Any) -> bool:
     """Match browser component safety: bounded text holding one path segment."""
     return (
-        _safe_text(value, MAX_TEXT_UNITS)
+        safe_text(value, MAX_TEXT_UNITS)
         and value not in {".", ".."}
         and "/" not in value
         and "\\" not in value
@@ -457,9 +459,9 @@ def _reported_fields(value: Any, name: str) -> tuple[dict[str, str], ...]:
     seen = set()
     previous = None
     for raw in value:
-        item = _object(raw, name)
-        _keys(item, REPORTED_FIELD_KEYS, name)
-        if not all(_safe_text(item[key]) for key in REPORTED_FIELD_KEYS):
+        item = require_object(raw, name)
+        require_keys(item, REPORTED_FIELD_KEYS, name)
+        if not all(safe_text(item[key]) for key in REPORTED_FIELD_KEYS):
             raise ProtocolError(f"{name} must contain safe text")
         field_name = item["name"]
         folded = field_name.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
@@ -472,13 +474,13 @@ def _reported_fields(value: Any, name: str) -> tuple[dict[str, str], ...]:
 
 
 def _entry(value: Any, index: int) -> CatalogEntry:
-    item = _object(value, f"entries[{index}]")
-    _keys(item, _ENTRY_KEYS, f"entries[{index}]")
+    item = require_object(value, f"entries[{index}]")
+    require_keys(item, _ENTRY_KEYS, f"entries[{index}]")
     package_id = _uuid4(item["package_id"], f"entries[{index}].package_id", nullable=True)
     project = _component(item["project"], f"entries[{index}].project")
     stage = _component(item["stage"], f"entries[{index}].stage")
-    declared = _object(item["declared"], f"entries[{index}].declared")
-    _keys(declared, frozenset(DECLARED_FIELDS), f"entries[{index}].declared")
+    declared = require_object(item["declared"], f"entries[{index}].declared")
+    require_keys(declared, frozenset(DECLARED_FIELDS), f"entries[{index}].declared")
     declared_values = {
         field: _string(
             declared[field], f"entries[{index}].declared.{field}", nullable=True
@@ -489,7 +491,7 @@ def _entry(value: Any, index: int) -> CatalogEntry:
         item["relationship"], index
     )
     for field, value in declared_values.items():
-        if value not in (None, "") and not _safe_text(value):
+        if value not in (None, "") and not safe_text(value):
             raise ProtocolError(f"entries[{index}].declared.{field} must be safe text")
     reported_fields = _reported_fields(item["reported_fields"], f"entries[{index}].reported_fields")
     package_path = _package_path(item["package_path"])
@@ -520,8 +522,8 @@ def parse_catalog(payload: bytes | str | Mapping[str, Any]) -> Catalog:
         raw = dict(payload)
     else:
         raise ProtocolError("catalog must be JSON object")
-    catalog = _object(raw, "catalog")
-    _keys(catalog, _TOP_LEVEL_KEYS, "catalog")
+    catalog = require_object(raw, "catalog")
+    require_keys(catalog, _TOP_LEVEL_KEYS, "catalog")
     if catalog["schema_version"] != SCHEMA_VERSION or (
         type(catalog["schema_version"]) is not int
     ):
@@ -870,7 +872,7 @@ def code_status_text(fields: Mapping[str, Any]) -> str:
     if paths:
         names = sorted((_path_name(path) for path in paths), key=natural_key)
         listed = f"{text} \u00b7 in {', '.join(names)}"
-        if _text_units(listed) <= MAX_TEXT_UNITS:
+        if text_units(listed) <= MAX_TEXT_UNITS:
             return listed
         return f"{text} \u00b7 in {_plural(len(paths), 'other worktree')}"
     return text
@@ -934,7 +936,7 @@ def _count(value: Any, name: str) -> int:
 
 
 def _text(value: Any, name: str) -> str:
-    if not _safe_text(value):
+    if not safe_text(value):
         raise ProtocolError(f"{name} must be safe text")
     return value
 
@@ -945,7 +947,8 @@ def _choice(value: Any, allowed: frozenset[str], name: str) -> str:
     return value
 
 
-def _timestamp(value: Any, name: str) -> str:
+def utc_timestamp(value: Any, name: str) -> str:
+    """Return ``value`` when it is a valid ``YYYY-MM-DDTHH:MM:SSZ`` UTC timestamp, else raise ``ProtocolError``."""
     if type(value) is not str or _TIMESTAMP.fullmatch(value) is None:
         raise ProtocolError(f"{name} must be a UTC timestamp")
     try:
@@ -1014,8 +1017,8 @@ def _comparison(
     cached base can still be compared with objects borrowed from a sibling."""
     if value is None and nullable:
         return
-    item = _object(value, name)
-    _keys(item, _COMPARISON_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _COMPARISON_KEYS, name)
     basis = _basis(item["basis"], name, check)
     relation = _choice(item["relation"], _COMPARISON_RELATIONS, f"{name}.relation")
     ahead, behind = item["ahead"], item["behind"]
@@ -1047,8 +1050,8 @@ def _verdict(
 ) -> None:
     if value is None and nullable:
         return
-    item = _object(value, name)
-    _keys(item, _VERDICT_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _VERDICT_KEYS, name)
     state = _choice(item["state"], _VERDICT_STATES, f"{name}.state")
     rung, reason = item["rung"], item["reason"]
     number = item["pull_request"]
@@ -1071,8 +1074,8 @@ def _verdict(
 def _verdict_base(value: Any, name: str, *, check: str | None) -> None:
     if value is None:
         return
-    item = _object(value, name)
-    _keys(item, _VERDICT_BASE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _VERDICT_BASE_KEYS, name)
     _text(item["name"], f"{name}.name")
     _object_id(item["sha"], f"{name}.sha")
     basis = _basis(item["basis"], name, check)
@@ -1082,8 +1085,8 @@ def _verdict_base(value: Any, name: str, *, check: str | None) -> None:
 
 
 def _head(value: Any, name: str) -> None:
-    item = _object(value, name)
-    _keys(item, _HEAD_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _HEAD_KEYS, name)
     branch = _nullable(item["branch"], _text, f"{name}.branch")
     sha = _nullable(item["sha"], _object_id, f"{name}.sha")
     if branch is None and sha is None:
@@ -1091,8 +1094,8 @@ def _head(value: Any, name: str) -> None:
 
 
 def _worktree(value: Any, name: str) -> dict[str, Any]:
-    item = _object(value, name)
-    _keys(item, _WORKTREE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _WORKTREE_KEYS, name)
     _text(item["path"], f"{name}.path")
     _bool(item["main"], f"{name}.main")
     _bool(item["locked"], f"{name}.locked")
@@ -1106,8 +1109,8 @@ def _worktree(value: Any, name: str) -> dict[str, Any]:
     if prunable:
         raise ProtocolError(f"{name} is prunable but reports status ok")
     _head(item["head"], f"{name}.head")
-    changes = _object(item["changes"], f"{name}.changes")
-    _keys(changes, _CHANGE_KEYS, f"{name}.changes")
+    changes = require_object(item["changes"], f"{name}.changes")
+    require_keys(changes, _CHANGE_KEYS, f"{name}.changes")
     for field in sorted(_CHANGE_KEYS):
         _count(changes[field], f"{name}.changes.{field}")
     operations = _list(item["operations"], f"{name}.operations")
@@ -1129,8 +1132,8 @@ def _pull_requests(value: Any, name: str) -> None:
     numbers: list[int] = []
     for index, raw in enumerate(listed):
         label = f"{name}[{index}]"
-        item = _object(raw, label)
-        _keys(item, _PULL_REQUEST_KEYS, label)
+        item = require_object(raw, label)
+        require_keys(item, _PULL_REQUEST_KEYS, label)
         number = item["number"]
         if type(number) is not int or number < 1:
             raise ProtocolError(f"{label}.number must be a positive integer")
@@ -1144,8 +1147,8 @@ def _pull_requests(value: Any, name: str) -> None:
 def _branch(
     value: Any, name: str, *, has_remote: bool, check: str | None
 ) -> dict[str, Any]:
-    item = _object(value, name)
-    _keys(item, _BRANCH_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _BRANCH_KEYS, name)
     _text(item["name"], f"{name}.name")
     _object_id(item["sha"], f"{name}.sha")
     paths = _list(item["checked_out_in"], f"{name}.checked_out_in")
@@ -1168,8 +1171,8 @@ def _branch(
     _nullable(item["contained_in"], _text, f"{name}.contained_in")
     references = _list(item["packages"], f"{name}.packages")
     for index, raw in enumerate(references):
-        reference = _object(raw, f"{name}.packages[{index}]")
-        _keys(reference, _BRANCH_PACKAGE_KEYS, f"{name}.packages[{index}]")
+        reference = require_object(raw, f"{name}.packages[{index}]")
+        require_keys(reference, _BRANCH_PACKAGE_KEYS, f"{name}.packages[{index}]")
         _package_path(reference["package_path"])
         _choice(reference["basis"], _BRANCH_PACKAGE_BASES, f"{name}.packages[{index}].basis")
     _ordered(references, package_sort_key, f"{name}.packages")
@@ -1828,8 +1831,8 @@ def _removable_shape(value: Any, name: str) -> None:
     """Check the shape of one ``removable`` value; its content is checked by recomputation."""
     if value is None:
         return
-    item = _object(value, name)
-    _keys(item, _REMOVABLE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _REMOVABLE_KEYS, name)
     _bool(item["removable"], f"{name}.removable")
     blockers = _list(item["blockers"], f"{name}.blockers")
     for index, blocker in enumerate(blockers):
@@ -1853,8 +1856,8 @@ def _clone_removable(
         _removable_shape(branch["removable"], f"{name}.branches[{index}].removable")
     for index, worktree in enumerate(worktrees):
         _removable_shape(worktree["removable"], f"{name}.worktrees[{index}].removable")
-    count = _object(item["removable_count"], f"{name}.removable_count")
-    _keys(count, _REMOVABLE_COUNT_KEYS, f"{name}.removable_count")
+    count = require_object(item["removable_count"], f"{name}.removable_count")
+    require_keys(count, _REMOVABLE_COUNT_KEYS, f"{name}.removable_count")
     for field in sorted(_REMOVABLE_COUNT_KEYS):
         _count(count[field], f"{name}.removable_count.{field}")
     derived = derive_removable(item)
@@ -1878,8 +1881,8 @@ def _remote_copy(value: Any, name: str, *, has_remote: bool, check: str | None) 
         if value is not None:
             raise ProtocolError(f"{name} must be null without a remote")
         return
-    copy = _object(value, name)
-    _keys(copy, _REMOTE_COPY_KEYS, name)
+    copy = require_object(value, name)
+    require_keys(copy, _REMOTE_COPY_KEYS, name)
     state = _choice(copy["state"], _REMOTE_COPY_STATES, f"{name}.state")
     present = state == "present"
     if (copy["sha"] is not None) != present or (copy["basis"] is not None) != present:
@@ -1904,8 +1907,8 @@ def _clone(
     worktree_paths: set[str],
     git_version: str | None,
 ) -> dict[str, Any]:
-    item = _object(value, name)
-    _keys(item, _CLONE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _CLONE_KEYS, name)
     path = _text(item["path"], f"{name}.path")
     status = _choice(item["status"], _CLONE_STATUSES, f"{name}.status")
     facts = (
@@ -1943,12 +1946,12 @@ def _clone(
         if cached is not None or local is not None or item["cached_vs_remote"] is not None:
             raise ProtocolError(f"{name} has remote facts without a remote")
     else:
-        cached = _object(cached, f"{name}.cached_default")
-        _keys(cached, _CACHED_DEFAULT_KEYS, f"{name}.cached_default")
+        cached = require_object(cached, f"{name}.cached_default")
+        require_keys(cached, _CACHED_DEFAULT_KEYS, f"{name}.cached_default")
         cached_name = _nullable(cached["name"], _text, f"{name}.cached_default.name")
         cached_sha = _nullable(cached["sha"], _object_id, f"{name}.cached_default.sha")
         fetched = _nullable(
-            cached["last_fetched_at"], _timestamp, f"{name}.cached_default.last_fetched_at"
+            cached["last_fetched_at"], utc_timestamp, f"{name}.cached_default.last_fetched_at"
         )
         since = _bool(cached["fetched_since_clone"], f"{name}.cached_default.fetched_since_clone")
         if cached_name is None and cached_sha is not None:
@@ -1956,8 +1959,8 @@ def _clone(
         if since != (fetched is not None):
             raise ProtocolError(f"{name}.cached_default freshness is inconsistent")
         if local is not None:
-            local = _object(local, f"{name}.local_default")
-            _keys(local, _LOCAL_DEFAULT_KEYS, f"{name}.local_default")
+            local = require_object(local, f"{name}.local_default")
+            require_keys(local, _LOCAL_DEFAULT_KEYS, f"{name}.local_default")
             _text(local["name"], f"{name}.local_default.name")
             _nullable(local["sha"], _object_id, f"{name}.local_default.sha")
             _comparison(
@@ -2036,13 +2039,13 @@ def _pr_lookup(
     github_lookup: bool,
     remote_checks: bool,
 ) -> None:
-    lookup = _object(value, name)
-    _keys(lookup, _PR_LOOKUP_KEYS, name)
+    lookup = require_object(value, name)
+    require_keys(lookup, _PR_LOOKUP_KEYS, name)
     status = _choice(lookup["status"], _PR_LOOKUP_STATUSES, f"{name}.status")
     reason = lookup["reason"]
     # Only a saved lookup carries the time it was taken.
     if status == "recorded":
-        _timestamp(lookup["checked_at"], f"{name}.checked_at")
+        utc_timestamp(lookup["checked_at"], f"{name}.checked_at")
     elif lookup["checked_at"] is not None:
         raise ProtocolError(f"{name}.checked_at must be null")
     if not github_lookup:
@@ -2088,8 +2091,8 @@ def _repository(
     remote_checks: bool,
 ) -> dict[str, Any]:
     name = f"repositories[{index}]"
-    item = _object(value, name)
-    _keys(item, _REPOSITORY_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _REPOSITORY_KEYS, name)
     remote = item["remote"]
     default_branch = item["default_branch"]
     check_status: str | None = None
@@ -2099,13 +2102,13 @@ def _repository(
         if item["pr_lookup"] is not None:
             raise ProtocolError(f"{name} has a pull-request lookup without a remote")
     else:
-        remote = _object(remote, f"{name}.remote")
-        _keys(remote, _REMOTE_KEYS, f"{name}.remote")
+        remote = require_object(remote, f"{name}.remote")
+        require_keys(remote, _REMOTE_KEYS, f"{name}.remote")
         _text(remote["key"], f"{name}.remote.key")
         _text(remote["display"], f"{name}.remote.display")
-        check = _object(remote["check"], f"{name}.remote.check")
+        check = require_object(remote["check"], f"{name}.remote.check")
         recorded = check.get("status") == "recorded"
-        _keys(check, _CHECK_KEYS | {"checked_at"} if recorded else _CHECK_KEYS, f"{name}.remote.check")
+        require_keys(check, _CHECK_KEYS | {"checked_at"} if recorded else _CHECK_KEYS, f"{name}.remote.check")
         status = _choice(check["status"], _CHECK_STATUSES, f"{name}.remote.check.status")
         check_status = status
         reason = check["reason"]
@@ -2114,7 +2117,7 @@ def _repository(
         elif status == "off":
             valid = reason == "remote_checks_off"
         elif status == "recorded":
-            _timestamp(check["checked_at"], f"{name}.remote.check.checked_at")
+            utc_timestamp(check["checked_at"], f"{name}.remote.check.checked_at")
             valid = type(reason) is str and (
                 reason == "remote_checks_off" or reason in _CHECK_FAILURE_REASONS
             )
@@ -2133,8 +2136,8 @@ def _repository(
             raise ProtocolError(
                 f"{name}.remote.check.reason cannot be a failure with remote checks off"
             )
-        default_branch = _object(default_branch, f"{name}.default_branch")
-        _keys(default_branch, _DEFAULT_BRANCH_KEYS, f"{name}.default_branch")
+        default_branch = require_object(default_branch, f"{name}.default_branch")
+        require_keys(default_branch, _DEFAULT_BRANCH_KEYS, f"{name}.default_branch")
         _nullable(default_branch["name"], _text, f"{name}.default_branch.name")
         default_sha = _nullable(default_branch["sha"], _object_id, f"{name}.default_branch.sha")
         if default_sha is not None and status not in ("live", "recorded"):
@@ -2166,8 +2169,8 @@ def _repository(
     entries = _list(item["package_branches"], f"{name}.package_branches")
     for entry_index, raw_entry in enumerate(entries):
         label = f"{name}.package_branches[{entry_index}]"
-        entry = _object(raw_entry, label)
-        _keys(entry, _PACKAGE_BRANCH_ENTRY_KEYS, label)
+        entry = require_object(raw_entry, label)
+        require_keys(entry, _PACKAGE_BRANCH_ENTRY_KEYS, label)
         _text(entry["name"], f"{label}.name")
         _remote_copy(
             entry["remote"], f"{label}.remote", has_remote=remote is not None, check=check_status
@@ -2198,14 +2201,14 @@ def package_sort_key(package: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def _package(value: Any, name: str) -> dict[str, Any]:
-    item = _object(value, name)
-    _keys(item, _PACKAGE_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _PACKAGE_KEYS, name)
     _package_path(item["package_path"])
     _uuid4(item["package_id"], f"{name}.package_id", nullable=True)
     _bool(item["finished"], f"{name}.finished")
     _bool(item["superseded"], f"{name}.superseded")
-    target = _object(item["target"], f"{name}.target")
-    _keys(target, _PACKAGE_TARGET_KEYS, f"{name}.target")
+    target = require_object(item["target"], f"{name}.target")
+    require_keys(target, _PACKAGE_TARGET_KEYS, f"{name}.target")
     status = _choice(target["status"], _PACKAGE_TARGET_STATUSES, f"{name}.target.status")
     for key in ("clone", "worktree"):
         _nullable(target[key], _text, f"{name}.target.{key}")
@@ -2223,16 +2226,16 @@ def _package(value: Any, name: str) -> dict[str, Any]:
         raise ProtocolError(
             f"{name}.target.within_folders is set exactly for missing and not_git"
         )
-    branch = _object(item["branch"], f"{name}.branch")
-    _keys(branch, _PACKAGE_BRANCH_KEYS, f"{name}.branch")
+    branch = require_object(item["branch"], f"{name}.branch")
+    require_keys(branch, _PACKAGE_BRANCH_KEYS, f"{name}.branch")
     branch_status = _choice(
         branch["status"], _PACKAGE_BRANCH_STATUSES, f"{name}.branch.status"
     )
     _nullable(branch["name"], _text, f"{name}.branch.name")
     if (branch["name"] is not None) != (branch_status == "declared"):
         raise ProtocolError(f"{name}.branch.name is set exactly for declared")
-    baseline = _object(item["baseline"], f"{name}.baseline")
-    _keys(baseline, _BASELINE_KEYS, f"{name}.baseline")
+    baseline = require_object(item["baseline"], f"{name}.baseline")
+    require_keys(baseline, _BASELINE_KEYS, f"{name}.baseline")
     baseline_status = _choice(
         baseline["status"], _BASELINE_STATUSES, f"{name}.baseline.status"
     )
@@ -2345,8 +2348,8 @@ def _check_checkout(
         raise ProtocolError(f"{label} is set exactly when the baseline has a drift")
     if checkout is None:
         return
-    item = _object(checkout, label)
-    _keys(item, _CHECKOUT_KEYS, label)
+    item = require_object(checkout, label)
+    require_keys(item, _CHECKOUT_KEYS, label)
     sha = _nullable(item["sha"], _object_id, f"{label}.sha")
     target = package["target"]
     clone = clones[target["clone"]][0]
@@ -2424,8 +2427,8 @@ def _code_status(value: Any, name: str, *, allowed: bool) -> None:
         return
     if not allowed:
         raise ProtocolError(f"{name} requires a declared branch and a resolved target")
-    item = _object(value, name)
-    _keys(item, _CODE_STATUS_KEYS, name)
+    item = require_object(value, name)
+    require_keys(item, _CODE_STATUS_KEYS, name)
     state = _choice(item["state"], _CODE_STATUS_STATES, f"{name}.state")
     _string(item["text"], f"{name}.text")
     _nullable(item["push"], lambda raw, label: _choice(raw, _CODE_STATUS_PUSHES, label), f"{name}.push")
@@ -2435,8 +2438,8 @@ def _code_status(value: Any, name: str, *, allowed: bool) -> None:
             raise ProtocolError(f"{name}.{key} must be a positive integer or null")
     cleanup = item["cleanup"]
     if cleanup is not None:
-        cleanup = _object(cleanup, f"{name}.cleanup")
-        _keys(cleanup, _CLEANUP_KEYS, f"{name}.cleanup")
+        cleanup = require_object(cleanup, f"{name}.cleanup")
+        require_keys(cleanup, _CLEANUP_KEYS, f"{name}.cleanup")
         for key in ("worktrees", "branches"):
             _count(cleanup[key], f"{name}.cleanup.{key}")
         if state == "merged" and cleanup["worktrees"] > 0 and cleanup["branches"] > 0:
@@ -2581,8 +2584,8 @@ def _folder_suggestions(
     configured = {_folder_key(path) for path in configured_paths}
     for index, raw in enumerate(suggestions):
         name = f"folder_suggestions[{index}]"
-        entry = _object(raw, name)
-        _keys(entry, _SUGGESTION_KEYS, name)
+        entry = require_object(raw, name)
+        require_keys(entry, _SUGGESTION_KEYS, name)
         path = _text(entry["path"], f"{name}.path")
         if not os.path.isabs(path):
             raise ProtocolError(f"{name}.path must be absolute")
@@ -2606,8 +2609,8 @@ def parse_checkouts(payload: bytes | str | Mapping[str, Any]) -> dict[str, Any]:
         raw = dict(payload)
     else:
         raise ProtocolError("checkouts must be a JSON object")
-    document = _object(raw, "checkouts")
-    _keys(document, _CHECKOUTS_KEYS, "checkouts")
+    document = require_object(raw, "checkouts")
+    require_keys(document, _CHECKOUTS_KEYS, "checkouts")
     if type(document["schema_version"]) is not int or (
         document["schema_version"] != CHECKOUTS_SCHEMA_VERSION
     ):
@@ -2615,15 +2618,15 @@ def parse_checkouts(payload: bytes | str | Mapping[str, Any]) -> dict[str, Any]:
     digest = _string(document["checkouts_digest"], "checkouts_digest")
     if _SHA256_HEX.fullmatch(digest) is None:
         raise ProtocolError("invalid checkouts digest")
-    _timestamp(document["observed_at"], "observed_at")
+    utc_timestamp(document["observed_at"], "observed_at")
     _configuration_revision(document["configuration_revision"])
 
-    git = _object(document["git"], "git")
-    _keys(git, _GIT_KEYS, "git")
+    git = require_object(document["git"], "git")
+    require_keys(git, _GIT_KEYS, "git")
     git_status = _choice(git["status"], _GIT_STATUSES, "git.status")
     version = git["version"]
     if version is not None and (
-        not _safe_text(version) or _GIT_VERSION.fullmatch(version) is None
+        not safe_text(version) or _GIT_VERSION.fullmatch(version) is None
     ):
         raise ProtocolError("git.version is invalid")
     if git_status == "missing" and version is not None:
@@ -2636,16 +2639,16 @@ def parse_checkouts(payload: bytes | str | Mapping[str, Any]) -> dict[str, Any]:
     folders = _list(document["folders"], "folders")
     configured_paths: list[str] = []
     for index, raw_folder in enumerate(folders):
-        folder = _object(raw_folder, f"folders[{index}]")
-        _keys(folder, _FOLDER_KEYS, f"folders[{index}]")
+        folder = require_object(raw_folder, f"folders[{index}]")
+        require_keys(folder, _FOLDER_KEYS, f"folders[{index}]")
         configured_paths.append(_text(folder["path"], f"folders[{index}].path"))
         _choice(folder["status"], _FOLDER_STATUSES, f"folders[{index}].status")
     _ordered(folders, folder_sort_key, "folders")
 
     diagnostics = _list(document["diagnostics"], "diagnostics")
     for index, raw_diagnostic in enumerate(diagnostics):
-        diagnostic = _object(raw_diagnostic, f"diagnostics[{index}]")
-        _keys(diagnostic, _CHECKOUTS_DIAGNOSTIC_KEYS, f"diagnostics[{index}]")
+        diagnostic = require_object(raw_diagnostic, f"diagnostics[{index}]")
+        require_keys(diagnostic, _CHECKOUTS_DIAGNOSTIC_KEYS, f"diagnostics[{index}]")
         _choice(
             diagnostic["code"], CHECKOUTS_DIAGNOSTIC_CODES, f"diagnostics[{index}].code"
         )
@@ -2678,8 +2681,8 @@ def parse_checkouts(payload: bytes | str | Mapping[str, Any]) -> dict[str, Any]:
             remote_keys.add(key)
     _ordered(parsed, repository_sort_key, "repositories")
 
-    package_scan = _object(document["package_scan"], "package_scan")
-    _keys(package_scan, _PACKAGE_SCAN_KEYS, "package_scan")
+    package_scan = require_object(document["package_scan"], "package_scan")
+    require_keys(package_scan, _PACKAGE_SCAN_KEYS, "package_scan")
     scan_status = _choice(
         package_scan["status"], _PACKAGE_SCAN_STATUSES, "package_scan.status"
     )

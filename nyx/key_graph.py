@@ -29,9 +29,9 @@ from .catalog import MAX_OUTPUT_BYTES
 from .models import (
     MAX_TEXT_UNITS,
     ProtocolError,
-    _safe_text,
-    _timestamp,
     load_strict_json,
+    safe_text,
+    utc_timestamp,
 )
 
 _FORMAT = "deploy-key-graph"
@@ -89,7 +89,7 @@ def _required(raw: dict[str, Any], field: str, place: str) -> Any:
 
 def _check_timestamp(value: Any, place: str) -> str:
     try:
-        return _timestamp(value, place)
+        return utc_timestamp(value, place)
     except ProtocolError as error:
         raise _Invalid(str(error)) from None
 
@@ -132,7 +132,7 @@ def _validate_document(document: Any) -> dict[str, Any]:
         if type(raw) is not dict:
             raise _Invalid(f"{place} must be an object")
         node_id = raw.get("id")
-        if not _safe_text(node_id):
+        if not safe_text(node_id):
             raise _Invalid(f"{place}.id must be safe text")
         if node_id in node_ids:
             raise _Invalid(f"{place}.id is repeated")
@@ -167,7 +167,7 @@ def _validate_document(document: Any) -> dict[str, Any]:
         if type(target) is not str or target not in node_ids:
             raise _Invalid(f"{place}.target is not a listed node id")
         key = _required(raw, "key", place)
-        if not _safe_text(key):
+        if not safe_text(key):
             raise _Invalid(f"{place}.key must be safe text")
         pair_key = (source, target, key)
         if pair_key in seen_keys:
@@ -179,7 +179,7 @@ def _validate_document(document: Any) -> dict[str, Any]:
             )
             continue
         title = _required(raw, "title", place)
-        if type(title) is not str or (title != "" and not _safe_text(title)):
+        if type(title) is not str or (title != "" and not safe_text(title)):
             raise _Invalid(f"{place}.title must be safe text or empty")
         read_only = _required(raw, "read_only", place)
         if type(read_only) is not bool:
@@ -200,7 +200,7 @@ def _validate_document(document: Any) -> dict[str, Any]:
             raise _Invalid(f"{place}.secret_stores must be a list")
         cleaned_stores: list[str] = []
         for store_index, store in enumerate(stores):
-            if not _safe_text(store):
+            if not safe_text(store):
                 raise _Invalid(
                     f"{place}.secret_stores[{store_index}] must be safe text"
                 )

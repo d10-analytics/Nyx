@@ -36,13 +36,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import state
-from .models import Catalog, ProtocolError, _safe_text, parse_catalog, parse_checkouts
+from .models import Catalog, ProtocolError, parse_catalog, parse_checkouts, safe_text
 from .server import (
-    _CHECKOUTS_ERRORS,
+    CHECKOUTS_ERRORS,
     CatalogError,
     InvalidCheckoutFolders,
     TrackerServer,
-    _create_application_server,
+    create_application_server,
 )
 from .worker import CatalogWorkerManager, WorkerError
 
@@ -83,7 +83,7 @@ def _checkout_settings_request(
     stored: set[str] = set()
     problems: list[dict[str, object]] = []
     for index, folder in enumerate(folders):
-        if not _safe_text(folder):
+        if not safe_text(folder):
             problems.append({"index": index, "reason": "invalid_path"})
             continue
         if not os.path.isabs(folder):
@@ -150,7 +150,7 @@ class ApplicationRuntime:
         *,
         port: int,
         deadline: Deadline,
-        server_factory: ServerFactory = _create_application_server,
+        server_factory: ServerFactory = create_application_server,
         thread_factory: ThreadFactory = threading.Thread,
         workers: CatalogWorkerManager,
         clock: Callable[[], float] = time.monotonic,
@@ -357,7 +357,7 @@ class ApplicationRuntime:
         )
 
     def save_settings(
-        self, revision: str, order: object, completed: object = state._OMITTED
+        self, revision: str, order: object, completed: object = state.OMITTED
     ) -> dict[str, object]:
         """Compare and atomically save the captured root's settings.
 
@@ -370,7 +370,7 @@ class ApplicationRuntime:
         def prepare(current: state.Configuration) -> object:
             return (
                 current.completed_stage_names
-                if completed is state._OMITTED
+                if completed is state.OMITTED
                 else completed
             )
 
@@ -617,7 +617,7 @@ class ApplicationRuntime:
         try:
             payload = self.workers.fetch_checkouts(network=True)
         except WorkerError as error:
-            failure = error.code if error.code in _CHECKOUTS_ERRORS else "checkouts_failed"
+            failure = error.code if error.code in CHECKOUTS_ERRORS else "checkouts_failed"
         except Exception:  # noqa: BLE001 - a run failure must stay category-safe
             failure = "checkouts_failed"
         else:

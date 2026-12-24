@@ -51,7 +51,7 @@ _MAX_ACTIVE_CONNECTIONS = 32
 # An owned shutdown waits up to one poll interval for the loop to notice it,
 # and the standard 0.5 s makes every stop wait up to half a second.
 _SERVE_POLL_SECONDS = 0.05
-_CHECKOUTS_ERRORS = frozenset(
+CHECKOUTS_ERRORS = frozenset(
     {
         "checkouts_cancelled",
         "checkouts_failed",
@@ -71,7 +71,7 @@ _SAFE_ERRORS = frozenset(
         "producer_cancelled",
         "settings_unavailable",
     }
-) | _CHECKOUTS_ERRORS
+) | CHECKOUTS_ERRORS
 
 
 class CatalogError(RuntimeError):
@@ -431,7 +431,7 @@ def _handler_for(
             return getattr(provider, name, None)
 
         def _checkouts_error(self, code: str) -> None:
-            safe = code if code in _CHECKOUTS_ERRORS else "checkouts_failed"
+            safe = code if code in CHECKOUTS_ERRORS else "checkouts_failed"
             self._send(
                 HTTPStatus.BAD_GATEWAY, _json_bytes({"error": safe}), "application/json"
             )
@@ -729,7 +729,7 @@ class _ApplicationTrackerServer(TrackerServer):
         self._initialize(provider, port, settings_provider)
 
 
-def _create_application_server(
+def create_application_server(
     provider: Provider,
     port: int,
     settings_provider: Any,

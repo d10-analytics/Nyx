@@ -572,11 +572,33 @@ def test_readiness_publication_rejects_expiry_before_creating_temp_record():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
         instance = runtime.Instance("instance", runtime.URL, "capability", "127.0.0.1:1")
-        with patch.object(runtime.tempfile, "mkstemp") as mkstemp, pytest.raises(
-            runtime.StartupError
+        with patch.object(state.tempfile, "mkstemp") as mkstemp, pytest.raises(
+            runtime.StartupError, match="timed out before readiness publication"
         ):
             runtime._write_instance(paths, instance, deadline=time.monotonic() - 1)
         mkstemp.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["replace", "directory_sync", "snapshot"])
+def test_readiness_publication_failure_leaves_no_record_or_temporary(failure):
+    with TemporaryDirectory() as temporary:
+        paths, _, _ = _fixture(Path(temporary))
+        instance = runtime.Instance("instance", runtime.URL, "capability", "127.0.0.1:1")
+        target = {
+            "replace": (state.os, "replace"),
+            "directory_sync": (state, "_sync_directory"),
+            "snapshot": (runtime, "_record_snapshot"),
+        }[failure]
+        with patch.object(*target, side_effect=OSError("injected")), pytest.raises(
+            runtime.StartupError, match="could not publish readiness"
+        ):
+            runtime._write_instance(paths, instance, deadline=time.monotonic() + 30)
+        leftovers = [
+            entry.name
+            for entry in paths.runtime_directory.iterdir()
+            if entry.name == "instance.json" or entry.name.startswith(".instance.json.")
+        ]
+        assert leftovers == []
 
 
 def test_tcp_control_does_not_require_unix_socket_or_uid(monkeypatch):
@@ -1389,6 +1411,34 @@ def test_schema_two_owner_settings_rewrite_only_on_setup_with_equal_revision():
         assert rewritten.stage_orders == loaded.stage_orders
         assert rewritten.completed_stages == loaded.completed_stages
         assert rewritten.revision == loaded.revision == state.configuration_revision(paths)
+
+
+@pytest.mark.parametrize("operation", ["save_settings", "save_checkout_settings"])
+def test_application_settings_save_refuses_a_saved_root_marked_as_reparse_point(operation):
+    with TemporaryDirectory() as temporary:
+        paths, _, specification_root = _fixture(Path(temporary))
+        initial = state.load_configuration(paths)
+        application = runtime.ApplicationRuntime(
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
+        )
+        application.capture_configuration(initial, paths)
+        application.admit_catalog()
+        before = paths.config_file.read_bytes()
+        marked = specification_root.resolve()
+
+        def is_junction(self: Path) -> bool:
+            return self == marked
+
+        arguments = (
+            (["Queue"],) if operation == "save_settings" else ([], False)
+        )
+        with patch.object(Path, "is_junction", is_junction, create=True):
+            with pytest.raises(state.SpecificationRootError, match="link or reparse point"):
+                getattr(application, operation)(initial.revision, *arguments)
+        assert paths.config_file.read_bytes() == before
+        application.shutdown(time.monotonic() + 2)
 
 
 def test_application_settings_save_conflict_and_restart_persistence():
@@ -3140,7 +3190,7 @@ def test_held_lease_setup_rejects_expiry_after_real_configuration_admission():
                 "monotonic",
                 side_effect=controlled_monotonic,
             ), patch.object(
-                state, "_save_configuration", wraps=state._save_configuration
+                state, "persist_configuration", wraps=state.persist_configuration
             ) as save_configuration, pytest.raises(
                 runtime.UnhealthyInstanceError, match="deadline expired"
             ):
@@ -4559,7 +4609,7 @@ def test_public_start_hands_one_deadline_to_every_phase():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
         seen: dict[str, float] = {}
-        real_operation_lock = runtime._operation_lock
+        real_operation_lock = runtime.operation_lock
         real_lease_lock = runtime._lease_lock
         real_remove_stale = runtime._remove_stale_instance
 
@@ -4596,7 +4646,7 @@ def test_public_start_hands_one_deadline_to_every_phase():
         with patch.object(
             runtime, "_paths", side_effect=recording_paths
         ), patch.object(
-            runtime, "_operation_lock", side_effect=recording_operation_lock
+            runtime, "operation_lock", side_effect=recording_operation_lock
         ), patch.object(
             runtime, "_lease_lock", side_effect=recording_lease_lock
         ), patch.object(
@@ -4628,7 +4678,7 @@ def test_public_stop_accepts_fast_owned_terminal_absence_after_lease_release():
 
         control_deadlines: list[float] = []
         lock_calls: list[tuple[float | None, float]] = []
-        real_operation_lock = runtime._operation_lock
+        real_operation_lock = runtime.operation_lock
 
         def recording_operation_lock(lock_paths, **kwargs):
             lock_calls.append(
@@ -4655,7 +4705,7 @@ def test_public_stop_accepts_fast_owned_terminal_absence_after_lease_release():
             with patch.object(runtime, "_paths", return_value=paths), patch.object(
                 runtime, "_send_control", side_effect=complete_terminal_cleanup
             ), patch.object(
-                runtime, "_operation_lock", side_effect=recording_operation_lock
+                runtime, "operation_lock", side_effect=recording_operation_lock
             ):
                 assert runtime.stop() == "stopped"
         finally:
@@ -5267,7 +5317,7 @@ def test_observe_runtime_rejects_native_runtime_junction_before_outside_iteratio
 def test_observe_runtime_reports_operation_contention_without_mutation():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
-        operation = runtime._operation_lock(paths, timeout=0.0)
+        operation = runtime.operation_lock(paths, timeout=0.0)
         assert operation.acquire(blocking=False)
         def snapshot() -> dict[str, tuple[tuple[int, int, int, int], bytes | None]]:
             result = {}
@@ -5360,7 +5410,7 @@ def test_observe_runtime_rechecks_absent_runtime_before_reporting_stopped():
                 runtime_checks += 1
                 if runtime_checks == 2:
                     paths.runtime_directory.mkdir(mode=0o700, parents=True)
-                    operation_holder = runtime._operation_lock(paths, timeout=0.0)
+                    operation_holder = runtime.operation_lock(paths, timeout=0.0)
                     assert operation_holder.acquire(blocking=False)
             return original_stat_child(directory, name)
 
@@ -7558,7 +7608,7 @@ def test_public_stop_publishes_unhealthy_before_competing_start_handoff():
             with patch.object(runtime, "_paths", return_value=paths), patch.object(
                 runtime, "_send_control", side_effect=send_control
             ), patch.object(
-                runtime, "_operation_lock", side_effect=lambda *_args, **_kwargs: Operation()
+                runtime, "operation_lock", side_effect=lambda *_args, **_kwargs: Operation()
             ), patch.object(
                 runtime, "_lease_lock", side_effect=lambda *_args, **_kwargs: HeldLease()
             ), patch.object(runtime, "SHUTDOWN_TIMEOUT", 0.2), patch.object(
