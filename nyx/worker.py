@@ -12,8 +12,13 @@ either terminate site, the worker sweeps the same group once its document is
 out, and a worker that loses its owner force-kills that group because no
 manager remains to stop anything.  On Windows the worker owns a kill-on-close
 job object, so the kernel ends every program it started however it ends.  A
-catalog worker starts no program and keeps its unchanged spawn and its
-process-only termination.
+catalog worker starts no program and keeps its process-only termination.
+
+On Windows every worker starts with ``CREATE_NO_WINDOW``: it has a console that
+has no window, and the programs it starts share that console, so none opens a
+visible console or terminal window.  A worker therefore no longer receives
+Ctrl+C from a console that launched its parent; the manager's termination, the
+kill-on-close job and the parent-liveness check still end it.
 """
 
 from __future__ import annotations
@@ -817,10 +822,15 @@ class CatalogWorkerManager:
                 spawn_kwargs["cwd"] = self._working_directory
             # A checkouts worker leads its own session, so the one group the
             # manager signals holds exactly the programs that worker starts and
-            # their children.  A catalog worker starts none and keeps its
-            # unchanged spawn.
+            # their children.  A catalog worker starts none and gets no session.
             if kind == CHECKOUTS_KIND and os.name != "nt":
                 spawn_kwargs["start_new_session"] = True
+            # On Windows every worker gets a console with no window, shared by
+            # the programs it starts.  Never combine this with DETACHED_PROCESS.
+            if os.name == "nt":
+                spawn_kwargs["creationflags"] = getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0x08000000
+                )
             # Bound before any call that can raise, because the platform cleanup
             # below iterates it whatever failed.
             inherited_handles: list[int] = []

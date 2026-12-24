@@ -107,8 +107,11 @@ README is narrative only.
   runs no sweep, so its programs run until they exit on their own. A worker
   that does not lead its own session — one started by hand or by a test —
   signals no group and keeps the plain exit status, so it never stops its
-  starter. A catalog worker starts no program and keeps its unchanged spawn and
-  its process-only termination. Members: `checkouts`.
+  starter. A catalog worker starts no program and keeps its process-only
+  termination. On Windows every worker starts with a console that has no
+  window, which the programs it starts share, so none opens a visible console
+  window; a worker no longer receives Ctrl+C from a console that launched its
+  parent. Members: `checkouts`, `desktop`, `lifecycle-control`.
 - A `board-web` file is served only if `_STATIC` lists it and ships in the
   wheel only if `pyproject.toml` package-data matches it; the desktop build
   bundles the whole directory. Members: `board-web`, `desktop`.
