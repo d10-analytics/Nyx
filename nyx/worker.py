@@ -17,8 +17,9 @@ catalog worker starts no program and keeps its process-only termination.
 On Windows every worker starts with ``CREATE_NO_WINDOW``: it has a console that
 has no window, and the programs it starts share that console, so none opens a
 visible console or terminal window.  A worker therefore no longer receives
-Ctrl+C from a console that launched its parent; the manager's termination, the
-kill-on-close job and the parent-liveness check still end it.
+Ctrl+C from a console that launched its parent; the manager's termination and
+the parent-liveness check still end it.  A checkouts worker's kill-on-close job
+ends the programs it started.
 """
 
 from __future__ import annotations
