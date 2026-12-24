@@ -507,6 +507,33 @@ def is_console_evidence_class(window_class: str) -> bool:
     return is_console_window_class(window_class) or window_class == _PSEUDO_CONSOLE_CLASS
 
 
+def console_windows_shown_between(
+    samples: list[WindowSample],
+    shown_at: dict[int, float],
+    start: float,
+    end: float,
+) -> list[WindowSample]:
+    """Return each console-class window first shown within ``[start, end]``.
+
+    Only the window's class and the time it was first shown decide: its owner,
+    its membership in a baseline and the time it was created do not.  A window
+    never shown has no first-shown time and is not counted, and
+    ``PseudoConsoleWindow`` is not a counted class.  One sample stands for each
+    window handle.
+    """
+
+    counted: list[WindowSample] = []
+    seen: set[int] = set()
+    for sample in samples:
+        if not is_console_window_class(sample.window_class) or sample.handle in seen:
+            continue
+        first_shown = shown_at.get(sample.handle)
+        if first_shown is not None and start <= first_shown <= end:
+            seen.add(sample.handle)
+            counted.append(sample)
+    return counted
+
+
 REPORTED_HANDLE_RELATION = "reported-console-handle"
 FAMILY_OWNS_CONSOLE_RELATION = "owner-in-family"
 
