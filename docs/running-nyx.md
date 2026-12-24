@@ -1352,11 +1352,11 @@ refuses the root. The desktop shows `Nyx workspace could not be validated`,
 and any previous workspace stays in place. This host has no `nyx --setup`.
 When Save refuses the root, record the remaining observation rows (board,
 cards, issues panel, repository folder, `spec.md` entry, header reading) as
-`not reached`. The descendant expectations
-that follow apply only to a root without the reparse bit: a reparse repository
-or stage folder is skipped silently if its name ends in `.md`; any other one is
-reported as an incomplete-discovery issue, and a reparse `spec.md` still
-produces a card, carrying a nonregular-anchor diagnostic. The record states
+`not reached`. The descendant expectations that follow apply only to a root
+without the reparse bit. A reparse repository or stage folder is skipped
+silently if its name ends in `.md`. Any other one is reported as an
+incomplete-discovery issue. A reparse `spec.md` still produces a card,
+carrying a nonregular-anchor diagnostic. The record states
 whether each state matches those expectations.
 
 | Observation | Record |
