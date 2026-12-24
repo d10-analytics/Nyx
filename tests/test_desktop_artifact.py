@@ -1398,20 +1398,61 @@ def _run_console_control(
     return relations, control_handles
 
 
+def _request_checkouts_document() -> dict:
+    """Request the checkouts envelope until it answers 200 and return its document."""
+
+    deadline = time.monotonic() + 30
+    last: object = None
+    while time.monotonic() < deadline:
+        try:
+            status, body, _ = _request("/api/checkouts")
+        except OSError as error:
+            last = error
+        else:
+            if status == 200:
+                return json.loads(body)["checkouts"]
+            last = (status, body[:400])
+        time.sleep(0.5)
+    pytest.fail(f"the checkouts request never answered 200: {last!r}")
+
+
+def test_console_window_count_follows_class_and_first_shown_time_only():
+    """The count ignores owner, baseline membership and creation, and both ends are inclusive."""
+
+    start, end = 10.0, 20.0
+    terminal = _unit_sample(0x1, "CASCADIA_HOSTING_WINDOW_CLASS", 2396, "WindowsTerminal.exe", 1)
+    classic = _unit_sample(0x2, "ConsoleWindowClass", 7000, "conhost.exe", 1)
+    at_start = _unit_sample(0x3, "ConsoleWindowClass", 8, "NyxWorker.exe", 1)
+    at_end = _unit_sample(0x4, "CASCADIA_HOSTING_WINDOW_CLASS", 9, "OpenConsole.exe", 1)
+    before = _unit_sample(0x5, "ConsoleWindowClass", 8, "NyxWorker.exe", 1)
+    after = _unit_sample(0x6, "ConsoleWindowClass", 8, "NyxWorker.exe", 1)
+    never_shown = _unit_sample(0x7, "ConsoleWindowClass", 8, "NyxWorker.exe", 1)
+    pseudo = _unit_sample(0x8, "PseudoConsoleWindow", 8, "NyxWorker.exe", 1)
+    other = _unit_sample(0x9, "Qt6QWindowIcon", 8, "Nyx.exe", 1)
+    # Created before the start but first shown inside the interval.
+    created_early = native_ui.WindowSample(
+        0.5, "synthetic", 0xA, "ConsoleWindowClass", "", 8, "NyxWorker.exe", 1, {}
+    )
+    shown_at = {
+        0x1: 12.0, 0x2: 15.0, 0x3: start, 0x4: end, 0x5: start - 0.001,
+        0x6: end + 0.001, 0x8: 12.0, 0x9: 12.0, 0xA: 11.0,
+    }
+    samples = [
+        terminal, classic, at_start, at_end, before, after, never_shown, pseudo, other,
+        created_early,
+    ]
+
+    counted = native_ui.console_windows_shown_between(samples, shown_at, start, end)
+
+    assert sorted(sample.handle for sample in counted) == [0x1, 0x2, 0x3, 0x4, 0xA]
+    # The count takes no baseline, so baseline membership cannot remove a window.
+    assert native_ui.console_windows_shown_between(samples, shown_at, 12.0, 12.0) == [terminal]
+    assert native_ui.console_windows_shown_between([], shown_at, start, end) == []
+
+
 @pytest.mark.skipif(
     os.name != "nt",
     reason="console-subsystem helper windows are a Windows-only observation",
-)
-@pytest.mark.xfail(
-    condition=sys.platform == "win32",
-    raises=ConsoleWindowDefect,
-    strict=True,
-    reason=(
-        "on Windows the delivered worker helper (NyxWorker.exe, built with "
-        "--windows-console-mode=force and spawned without creation flags) creates a console "
-        "of its own, so console-class (PseudoConsoleWindow) windows owned by NyxWorker.exe "
-        "whose parent is the GUI appear"
-    ),
 )
 def test_delivered_gui_and_helper_show_no_console_window(artifact: ArtifactLayout):
     with TemporaryDirectory() as temporary:
@@ -1419,16 +1460,27 @@ def test_delivered_gui_and_helper_show_no_console_window(artifact: ArtifactLayou
         home = root / "home"
         home.mkdir()
         decoy = _inert_path(root)
-        environment = _sanitized_environment(home, decoy)
+        folder = root / "checkouts"
+        folder.mkdir()
+        clone = _fixture_clone(folder)
+        # The host git is on the application's PATH, so the helper runs it
+        # inside the watched process family.
+        environment = _checkouts_environment(home, decoy, with_git=True)
         with _workspace(root) as workspace:
-            _, configuration = _write_configuration(home, workspace)
+            _, configuration = _write_configuration(
+                home, workspace, checkout_folders=(folder,)
+            )
             expected = json.loads(_expected_catalog(configuration))
             observer = native_ui.JobObserver()
             try:
                 with native_ui.WindowShowSampler() as sampler:
                     time.sleep(1.0)
                     sampler.mark_baseline()
+                    control_started = time.monotonic()
                     relations, control_handles = _run_console_control(sampler, root)
+                    # The second reference point: the control has ended and its
+                    # pause has elapsed.
+                    reference = time.monotonic()
                     with _running_gui(artifact, root, environment, job_observer=observer) as gui:
                         _, body, _ = _wait_for_board(time.monotonic() + _START_TIMEOUT, gui)
                         if json.loads(body) != expected:
@@ -1439,12 +1491,15 @@ def test_delivered_gui_and_helper_show_no_console_window(artifact: ArtifactLayou
                             status, _, _ = _request("/api/catalog")
                             statuses.append(status)
                             time.sleep(0.3)
+                        checkouts = _request_checkouts_document()
                         end = time.monotonic()
                         helpers = observer.started_between(begin, end + 0.5)
                         pid = gui.process.pid
                         exit_code = gui.close()
                         time.sleep(0.5)
+                        settled = time.monotonic()
                     samples = sampler.snapshot()
+                    shown_at = dict(sampler.shown_at)
             finally:
                 observer.close()
             family = {pid} | observer.descendant_pids()
@@ -1459,6 +1514,12 @@ def test_delivered_gui_and_helper_show_no_console_window(artifact: ArtifactLayou
                 )
             if exit_code != 0:
                 pytest.fail(f"the application exited {exit_code!r} after the observation")
+            control_window = native_ui.console_windows_shown_between(
+                samples, shown_at, control_started, reference
+            )
+            counted = native_ui.console_windows_shown_between(
+                samples, shown_at, reference, settled
+            )
             console_samples = [
                 sample for sample in samples
                 if native_ui.is_console_window_class(sample.window_class)
@@ -1479,13 +1540,35 @@ def test_delivered_gui_and_helper_show_no_console_window(artifact: ArtifactLayou
                 f"control_relations={sorted(relations)} "
                 f"judged_by={sorted(native_ui.judging_relations(relations))} requests={statuses} "
                 f"attributed={[_describe_sample(sample) + ' via ' + rel for sample, rel in judged]!r} "
+                f"control_interval_windows={[_describe_sample(s) for s in control_window]!r} "
+                f"application_interval_windows={[_describe_sample(s) for s in counted]!r} "
                 f"newly_appearing_context_only={[_describe_sample(s) for s in newly_appearing]!r} "
                 f"all_console_class_samples={[_describe_sample(s) for s in console_samples]!r}"
             )
+            if not control_window:
+                pytest.fail(
+                    "no console-class window was first shown during the positive control, "
+                    "so the count cannot see windows"
+                )
+            if not (
+                checkouts["git"]["status"] == "available"
+                and str(clone.resolve())
+                in [
+                    item["path"]
+                    for repository in checkouts["repositories"]
+                    for item in repository["clones"]
+                ]
+            ):
+                pytest.fail(f"the checkouts request did not list the fixture clone: {checkouts!r}")
             if attributed:
                 raise ConsoleWindowDefect(
                     "console-class windows were attributed to the application or a descendant: "
                     + "; ".join(_describe_sample(sample) for sample in attributed)
+                )
+            if counted:
+                raise ConsoleWindowDefect(
+                    "console windows were first shown while the application ran: "
+                    + "; ".join(_describe_sample(sample) for sample in counted)
                 )
         _assert_claims_released(home)
 

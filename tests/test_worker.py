@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -1353,3 +1354,85 @@ def test_worker_inherits_the_import_root_of_the_process_that_started_it(tmp_path
     workers = [directory for argv, directory in records if "nyx.worker" in argv]
     assert [directory.resolve() for directory in launchers] == [copy_root]
     assert [directory.resolve() for directory in workers] == [copy_root]
+
+
+_NO_WINDOW = 0x08000000
+_DETACHED = 0x00000008
+
+
+def _fetch_recorded_spawns(
+    monkeypatch, tmp_path: Path, *, packaged: bool, reported_name: str | None
+) -> list[tuple[str, list[str], dict[str, object]]]:
+    """Fetch both kinds through a recording ``Popen`` and return each spawn.
+
+    ``reported_name`` patches the platform ``os.name`` the worker reads; ``None``
+    leaves the host's own branch in place.
+    """
+
+    if packaged:
+        helper_name = "NyxWorker.exe" if (reported_name or os.name) == "nt" else "NyxWorker"
+        staged = tmp_path / "staged"
+        (staged / "NyxWorker").mkdir(parents=True)
+        (staged / "NyxWorker" / helper_name).write_text("", encoding="utf-8")
+        monkeypatch.setattr(worker, "_is_packaged_application", lambda: True)
+        monkeypatch.setattr(worker, "_packaged_executable_roots", lambda: (staged,))
+    else:
+        root = _installed_package_root(tmp_path)
+        _patch_installation(monkeypatch, root)
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+    records: list[tuple[list[str], dict[str, object]]] = []
+    spawns: list[tuple[str, list[str], dict[str, object]]] = []
+    manager = worker.CatalogWorkerManager()
+    try:
+        with contextlib.ExitStack() as stack:
+            if reported_name is not None:
+                stack.enter_context(patch.object(worker.os, "name", reported_name))
+            stack.enter_context(
+                patch.object(worker.subprocess, "Popen", _recording_popen(records))
+            )
+            for kind, fetch in (
+                (worker.CATALOG_KIND, manager.fetch_catalog),
+                (worker.CHECKOUTS_KIND, lambda: manager.fetch_checkouts(network=False)),
+            ):
+                fetch()
+                assert len(records) == len(spawns) + 1
+                spawns.append((kind, *records[-1]))
+    finally:
+        assert manager.close(time.monotonic() + 5)
+    return spawns
+
+
+@pytest.mark.parametrize("packaged", [False, True], ids=["source", "packaged"])
+def test_windows_workers_start_with_a_windowless_console_for_both_kinds(
+    tmp_path, monkeypatch, packaged
+):
+    spawns = _fetch_recorded_spawns(
+        monkeypatch, tmp_path, packaged=packaged, reported_name="nt"
+    )
+
+    assert [kind for kind, _, _ in spawns] == [worker.CATALOG_KIND, worker.CHECKOUTS_KIND]
+    for kind, command, options in spawns:
+        flags = options["creationflags"]
+        assert flags & _NO_WINDOW, kind
+        assert not flags & _DETACHED, kind
+        assert "startupinfo" not in options
+        assert "start_new_session" not in options
+        assert options["close_fds"] is True
+        if packaged:
+            assert command[0].endswith("NyxWorker.exe")
+        else:
+            assert command[:3] == [sys.executable, "-P", "-m"]
+
+
+@pytest.mark.parametrize("packaged", [False, True], ids=["source", "packaged"])
+def test_host_workers_pass_only_the_host_spawn_keywords(tmp_path, monkeypatch, packaged):
+    spawns = _fetch_recorded_spawns(monkeypatch, tmp_path, packaged=packaged, reported_name=None)
+
+    for kind, command, options in spawns:
+        if os.name == "nt":
+            assert options["creationflags"] & _NO_WINDOW
+            assert not options["creationflags"] & _DETACHED
+        else:
+            assert "creationflags" not in options
+            assert "startupinfo" not in options
+            assert options.get("start_new_session", False) is (kind == worker.CHECKOUTS_KIND)
