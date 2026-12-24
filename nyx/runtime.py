@@ -10,7 +10,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -595,39 +594,33 @@ def _write_instance(
     deadline: float,
 ) -> _Metadata:
     data = (json.dumps(instance.as_dict(), sort_keys=True, separators=(",", ":")) + "\n").encode()
-    fd: int | None = None
-    temporary: str | None = None
+    record = _record_path(paths)
     try:
-        _require_deadline(deadline)
-        fd, temporary = tempfile.mkstemp(prefix=".instance.json.", dir=paths.runtime_directory)
-        _require_deadline(deadline)
-        written = 0
-        while written < len(data):
-            _require_deadline(deadline)
-            written += os.write(fd, data[written:])
-        _require_deadline(deadline)
-        os.fsync(fd)
-        os.close(fd)
-        fd = None
-        _require_deadline(deadline)
-        os.replace(temporary, _record_path(paths))
-        temporary = None
-        return _record_snapshot(_record_path(paths))
-    except _ControlTimeoutError as error:
+        state.atomic_replace(
+            paths.runtime_directory,
+            record,
+            data,
+            prefix=".instance.json.",
+            deadline=deadline,
+        )
+    except state.OperationDeadlineError as error:
         raise StartupError("Nyx startup timed out before readiness publication") from error
-    except OSError as error:
+    except (OSError, ValueError, state.ReplaceVerificationError) as error:
+        if isinstance(error, state.ReplaceVerificationError):
+            _discard_record(record)
         raise StartupError("Nyx could not publish readiness") from error
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if temporary is not None:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+    try:
+        return _record_snapshot(record)
+    except OSError as error:
+        _discard_record(record)
+        raise StartupError("Nyx could not publish readiness") from error
+
+
+def _discard_record(record: Path) -> None:
+    try:
+        record.unlink()
+    except OSError:
+        pass
 
 
 def _remove_stale_instance(
