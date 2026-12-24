@@ -1347,17 +1347,22 @@ exactly these values:
 
 **Nyx observations (same provider and state).** Save the root as the
 workspace and open the board, then record for each row below what Nyx shows.
-The code expects the following when the reparse bit is set. Save accepts the
-root, but the catalog scan refuses it, so the board shows `producer_failed`
-instead of cards. A reparse repository or stage folder is skipped silently if
-its name ends in `.md`; any other one is reported as an incomplete-discovery
-issue. A reparse `spec.md` still produces a card, carrying a nonregular-anchor
-diagnostic. The record states whether each state matches those expectations.
+The code expects the following when the reparse bit is set on the root. Save
+refuses the root: `nyx --setup` reports `specification root is a link or
+reparse point`, the desktop shows its existing validation message, and the
+previous workspace stays in place. When Save refuses the root, record the
+remaining observation rows (board, cards, issues panel, repository folder,
+`spec.md` entry, header reading) as `not reached`. The descendant expectations
+that follow apply only to a root without the reparse bit: a reparse repository
+or stage folder is skipped silently if its name ends in `.md`; any other one is
+reported as an incomplete-discovery issue, and a reparse `spec.md` still
+produces a card, carrying a nonregular-anchor diagnostic. The record states
+whether each state matches those expectations.
 
 | Observation | Record |
 | --- | --- |
-| Save with `specs` as the workspace root | Accepted or refused, and any message shown (expected: accepted, even for a reparse root) |
-| Board after Save | Cards listed, or the `producer_failed` state (expected for a reparse root) |
+| Save with `specs` as the workspace root | Accepted or refused, and any message shown (expected for a reparse root: refused with `specification root is a link or reparse point`) |
+| Board after Save | Cards listed, or `not reached` when Save refused the root |
 | Cards listed | Card count against the number of specifications that exist |
 | Workspace or refresh issues panel | Present or absent, and the issue codes and paths shown |
 | Repository folder entry | Listed, skipped silently, or reported as an issue |

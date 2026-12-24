@@ -33,3 +33,8 @@ README is narrative only.
   without the lifecycle claims saves through `runtime.setup`; a caller holding
   them uses `save_configuration_owned`. Members: `lifecycle-control`,
   `application-serving`, `desktop`.
+- `is_reparse_or_link` is the single link/reparse test. Members: `catalog`,
+  `checkouts`, `lifecycle-control`.
+- `atomic_replace` is the single file-replacement engine for the configuration
+  file, the checkout cache and the readiness record. Members:
+  `lifecycle-control`.

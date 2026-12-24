@@ -27,3 +27,9 @@ README is narrative only.
   [application-serving invariants](../application-serving/README.md#cross-system-invariants).
 - Single import root for started children: see
   [application-serving invariants](../application-serving/README.md#cross-system-invariants).
+- Link/reparse test and file replacement: see
+  [account-state invariants](../account-state/README.md#cross-system-invariants).
+
+## Cross-system invariants
+
+- `operation_lock` serializes lifecycle operations. Members: `desktop`.

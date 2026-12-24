@@ -31,6 +31,8 @@ README is narrative only.
   readers, and the branch-name lexical rule), `protocols` (schema constants, field limits, text helpers, and the
   canonical digest helper) and `account-state` (completed-stage validation).
 - Used by `checkouts`, `application-serving`, and `key-graph`.
+- Link/reparse test: see
+  [account-state invariants](../account-state/README.md#cross-system-invariants).
 
 ## Cross-system invariants
 

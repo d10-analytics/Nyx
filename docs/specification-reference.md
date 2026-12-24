@@ -143,8 +143,9 @@ name beginning with `.`, such as `.drafts`, is scanned as an ordinary grouping
 folder. Direct regular files such as `.gitkeep` are ignored, so they can
 preserve an empty project or stage in a versioned sample without creating a
 work item. Setup resolves a supplied workspace path to its literal root before
-saving it, while a catalog scan invoked directly with a linked or reparse root
-rejects that root. Every discovered structural directory must be literal: Nyx
+saving it, and refuses a resolved folder that is a link or reparse point,
+which can include folders a cloud provider syncs, before saving it. A catalog
+scan invoked directly with a linked or reparse root also rejects that root. Every discovered structural directory must be literal: Nyx
 rejects symlinks and Windows reparse points before descent, including project,
 stage, grouping, work item, `Reference`, `Programs`, and UUID program
 directories. At the workspace, project, stage, and grouping levels, a link

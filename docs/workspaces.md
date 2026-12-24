@@ -9,8 +9,10 @@ does not require a fixed lifecycle vocabulary.
 You can keep it in version control if that fits your workflow.
 
 Setup resolves a supplied workspace path to its literal, readable directory
-before saving it. A catalog scan invoked directly with a symlink or Windows
-reparse point as its root rejects that root. The same literal-directory rule
+before saving it. Setup refuses a resolved folder that is a link or reparse
+point, which can include folders a cloud provider syncs, before saving it. A
+catalog scan invoked directly with a symlink or Windows reparse point as its
+root also rejects that root. The same literal-directory rule
 applies to discovered projects, stages, grouping directories, work item
 directories, and program directories; linked or reparse entries are skipped
 with bounded discovery information. At the workspace, project, stage, and
