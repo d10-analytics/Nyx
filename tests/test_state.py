@@ -2087,7 +2087,7 @@ def test_save_and_scan_refuse_a_root_whose_resolved_path_is_a_reparse_point():
                     state.validate_configuration_candidate(marked, paths=paths)
                 assert paths.config_file.read_bytes() == before
                 with pytest.raises(ValueError, match="specification root cannot be read"):
-                    scan_catalog(marked)
+                    scan_catalog(marked.resolve())
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires a native Windows junction")
