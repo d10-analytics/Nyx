@@ -39,7 +39,7 @@ CHECKOUT_CACHE_TEMPORARY_MAX_AGE = 600.0
 # The pull-request lookup setting of a workspace with no saved checkout
 # settings. A saved entry always carries its own explicit value.
 DEFAULT_CHECKOUT_GITHUB_LOOKUP = True
-_OMITTED = object()
+OMITTED = object()
 
 CONFIGURATION_UNAVAILABLE = "configuration_unavailable"
 
@@ -312,7 +312,7 @@ def _is_within(path: Path, directory: Path) -> bool:
     return True
 
 
-def _is_packaged_application() -> bool:
+def is_packaged_application() -> bool:
     """Report whether this module runs inside a standalone application.
 
     A standalone desktop build relocates the package and interpreter paths
@@ -340,7 +340,7 @@ def _packaged_footprints() -> tuple[Path, ...]:
     resolved there as well.
     """
 
-    if not _is_packaged_application():
+    if not is_packaged_application():
         return ()
     try:
         executable = Path(sys.executable).resolve(strict=True)
@@ -405,7 +405,7 @@ def resolve_specification_root(value: str | os.PathLike[str]) -> Path:
     return canonical
 
 
-def _is_reparse_or_link(path: Path, details: os.stat_result) -> bool:
+def is_reparse_or_link(path: Path, details: os.stat_result) -> bool:
     """Reject links and native Windows reparse points without following them."""
 
     if stat.S_ISLNK(details.st_mode):
@@ -434,7 +434,8 @@ def _lstat(path: Path) -> os.stat_result | None:
         raise AccountHomeError("Nyx state path is unavailable") from error
 
 
-def _identity(details: os.stat_result) -> tuple[int, int, int, int]:
+def stat_identity(details: os.stat_result) -> tuple[int, int, int, int]:
+    """Return the device, inode, mode and size that identify a file's stat result."""
     return (details.st_dev, details.st_ino, details.st_mode, details.st_size)
 
 
@@ -482,9 +483,9 @@ def _admit_directory(
         if after is None:
             raise AccountHomeError("Nyx state directory disappeared during admission")
 
-    if _is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
+    if is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
         raise AccountHomeError("Nyx state directory is not an ordinary directory")
-    if before is not None and _identity(before) != _identity(after):
+    if before is not None and stat_identity(before) != stat_identity(after):
         raise AccountHomeError("Nyx state directory changed during admission")
     return True
 
@@ -504,7 +505,7 @@ def _managed_paths() -> StatePaths:
     )
 
 
-def _fixed_state_paths() -> StatePaths:
+def fixed_state_paths() -> StatePaths:
     """Derive managed paths without validating or creating any child."""
 
     return _managed_paths()
@@ -518,7 +519,7 @@ def state_paths(
 ) -> StatePaths:
     """Return fixed paths and optionally admit the managed directories."""
 
-    paths = _fixed_state_paths()
+    paths = fixed_state_paths()
     if create:
         _admit_directory(paths.state_directory, create=True, deadline=deadline, deadline_ns=deadline_ns)
         _admit_directory(paths.config_directory, create=True, deadline=deadline, deadline_ns=deadline_ns)
@@ -537,7 +538,7 @@ def _verify_record(path: Path, _uid: int | None = None) -> os.stat_result:
         raise ConfigurationMissingError("Nyx configuration is missing") from error
     except OSError as error:
         raise ConfigurationError("Nyx configuration is unavailable") from error
-    if _is_reparse_or_link(path, details) or not stat.S_ISREG(details.st_mode):
+    if is_reparse_or_link(path, details) or not stat.S_ISREG(details.st_mode):
         raise ConfigurationError("Nyx configuration is not a regular file")
     return details
 
@@ -610,7 +611,7 @@ def _validate_stage_orders(values: Mapping[str, Iterable[str]]) -> dict[str, tup
     return dict(sorted(result.items()))
 
 
-def _validate_completed_stage_names(values: Iterable[str]) -> tuple[str, ...]:
+def validate_completed_stage_names(values: Iterable[str]) -> tuple[str, ...]:
     """Validate and canonically sort one literal completed-stage set."""
 
     if isinstance(values, (str, bytes)):
@@ -646,7 +647,7 @@ def _validate_completed_stages(
     result: dict[str, tuple[str, ...]] = {}
     for root, names in values.items():
         canonical_root = _canonical_order_root(root, CompletedStageError)
-        validated = _validate_completed_stage_names(names)
+        validated = validate_completed_stage_names(names)
         if validated:
             result[canonical_root] = validated
     return dict(sorted(result.items()))
@@ -805,7 +806,7 @@ def observe_configuration() -> ConfigurationObservation:
     """Observe configuration without creating, changing, or reading runtime."""
 
     try:
-        paths = _fixed_state_paths()
+        paths = fixed_state_paths()
         if not _admit_directory(paths.state_directory, create=False):
             return ConfigurationObservation("not_configured")
         if not _admit_directory(paths.config_directory, create=False):
@@ -836,7 +837,7 @@ def observe_runtime() -> RuntimeObservation:
 
     paths: StatePaths | None = None
     try:
-        paths = _fixed_state_paths()
+        paths = fixed_state_paths()
         if not _admit_directory(paths.state_directory, create=False):
             return RuntimeObservation("not_running", paths=paths)
         if not _admit_directory(paths.runtime_directory, create=False):
@@ -848,7 +849,7 @@ def observe_runtime() -> RuntimeObservation:
             details = entry.lstat()
             if entry.name not in _RUNTIME_RECORDS:
                 return RuntimeObservation("unknown", paths=paths)
-            if _is_reparse_or_link(entry, details) or not stat.S_ISREG(details.st_mode):
+            if is_reparse_or_link(entry, details) or not stat.S_ISREG(details.st_mode):
                 return RuntimeObservation("unknown", paths=paths)
     except (OSError, StateError):
         return RuntimeObservation("unknown", paths=paths)
@@ -892,7 +893,7 @@ def _sync_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-class _ReplaceVerificationError(Exception):
+class ReplaceVerificationError(Exception):
     """The replacement failed or could not be verified; ``replaced`` says which."""
 
     def __init__(self, message: str, *, replaced: bool) -> None:
@@ -900,7 +901,7 @@ class _ReplaceVerificationError(Exception):
         self.replaced = replaced
 
 
-def _atomic_replace(
+def atomic_replace(
     directory: Path,
     target: Path,
     data: bytes,
@@ -911,10 +912,10 @@ def _atomic_replace(
 ) -> None:
     """Write ``data`` to a temporary file in ``directory`` and replace ``target``.
 
-    Raises only ``OSError``, ``ValueError`` or ``_ReplaceVerificationError``.
+    Raises only ``OSError``, ``ValueError`` or ``ReplaceVerificationError``.
     The caller admits ``directory`` first.  After the replacement the target
     must still be a regular, non-link file; a failure from then on is reported
-    as ``_ReplaceVerificationError(replaced=True)`` because the new content is
+    as ``ReplaceVerificationError(replaced=True)`` because the new content is
     already in place.
     """
 
@@ -936,11 +937,11 @@ def _atomic_replace(
         temporary_name = None
         try:
             details = target.lstat()
-            if _is_reparse_or_link(target, details) or not stat.S_ISREG(details.st_mode):
+            if is_reparse_or_link(target, details) or not stat.S_ISREG(details.st_mode):
                 raise OSError("replaced file is not a regular file")
             _sync_directory(directory)
         except (OSError, ValueError) as error:
-            raise _ReplaceVerificationError(
+            raise ReplaceVerificationError(
                 "replacement could not be verified", replaced=True
             ) from error
     finally:
@@ -970,7 +971,7 @@ def _atomic_write_configuration(
         _check_deadline(deadline, deadline_ns)
         data = _configuration_bytes(root, stage_orders, completed_stages, checkout_settings)
         try:
-            _atomic_replace(
+            atomic_replace(
                 paths.config_directory,
                 paths.config_file,
                 data,
@@ -978,7 +979,7 @@ def _atomic_write_configuration(
                 deadline=deadline,
                 deadline_ns=deadline_ns,
             )
-        except _ReplaceVerificationError as error:
+        except ReplaceVerificationError as error:
             replaced = error.replaced
             raise OSError("configuration replacement could not be verified") from error
         replaced = True
@@ -1004,7 +1005,7 @@ class CheckoutCacheError(StateError):
 def checkout_cache_path() -> Path:
     """The cache file, derived from the fixed state directory without touching disk."""
 
-    return _fixed_state_paths().state_directory / CACHE_DIRECTORY / CHECKOUT_CACHE_FILENAME
+    return fixed_state_paths().state_directory / CACHE_DIRECTORY / CHECKOUT_CACHE_FILENAME
 
 
 def read_checkout_cache() -> bytes | None:
@@ -1024,7 +1025,7 @@ def read_checkout_cache() -> bytes | None:
         details = _lstat(path)
         if details is None:
             return None
-        if _is_reparse_or_link(path, details) or not stat.S_ISREG(details.st_mode):
+        if is_reparse_or_link(path, details) or not stat.S_ISREG(details.st_mode):
             raise CheckoutCacheError("Nyx checkout cache is not a regular file")
         if details.st_size > CHECKOUT_CACHE_MAX_BYTES:
             raise CheckoutCacheError("Nyx checkout cache is too large")
@@ -1080,8 +1081,8 @@ def write_checkout_cache(data: bytes, *, deadline_ns: int) -> bool:
         _admit_directory(path.parent, create=True, deadline_ns=deadline_ns)
         prefix = f".{CHECKOUT_CACHE_FILENAME}."
         _remove_stale_temporaries(path.parent, prefix, CHECKOUT_CACHE_TEMPORARY_MAX_AGE)
-        _atomic_replace(path.parent, path, data, prefix=prefix, deadline_ns=deadline_ns)
-    except _ReplaceVerificationError as error:
+        atomic_replace(path.parent, path, data, prefix=prefix, deadline_ns=deadline_ns)
+    except ReplaceVerificationError as error:
         raise CheckoutCacheError("Nyx checkout cache was replaced but could not be verified") from error
     except StateError as error:
         if isinstance(error, (CheckoutCacheError, OperationDeadlineError)):
@@ -1090,12 +1091,12 @@ def write_checkout_cache(data: bytes, *, deadline_ns: int) -> bool:
     return True
 
 
-def _save_configuration(
+def persist_configuration(
     paths: StatePaths,
     root: Path,
-    stage_orders: Mapping[str, Iterable[str]] | None | object = _OMITTED,
-    completed_stages: Mapping[str, Iterable[str]] | None | object = _OMITTED,
-    checkout_settings: Mapping[str, CheckoutSettings] | None | object = _OMITTED,
+    stage_orders: Mapping[str, Iterable[str]] | None | object = OMITTED,
+    completed_stages: Mapping[str, Iterable[str]] | None | object = OMITTED,
+    checkout_settings: Mapping[str, CheckoutSettings] | None | object = OMITTED,
     *,
     deadline: float | None = None,
     deadline_ns: int | None = None,
@@ -1105,23 +1106,23 @@ def _save_configuration(
     if _lstat(paths.config_file) is not None:
         _verify_record(paths.config_file)
         current = load_configuration(paths) if (
-            stage_orders is _OMITTED
-            or completed_stages is _OMITTED
-            or checkout_settings is _OMITTED
+            stage_orders is OMITTED
+            or completed_stages is OMITTED
+            or checkout_settings is OMITTED
         ) else None
     else:
         current = None
-    if stage_orders is _OMITTED:
+    if stage_orders is OMITTED:
         validated_orders = {} if current is None else dict(current.stage_orders or {})
     else:
         validated_orders = {} if stage_orders is None else _validate_stage_orders(stage_orders)
-    if completed_stages is _OMITTED:
+    if completed_stages is OMITTED:
         validated_completed = {} if current is None else dict(current.completed_stages or {})
     else:
         validated_completed = (
             {} if completed_stages is None else _validate_completed_stages(completed_stages)
         )
-    if checkout_settings is _OMITTED:
+    if checkout_settings is OMITTED:
         validated_checkout = {} if current is None else dict(current.checkout_settings or {})
     else:
         validated_checkout = (
@@ -1143,10 +1144,10 @@ def validate_configuration_candidate(
     specification_root: str | os.PathLike[str],
     *,
     paths: StatePaths | None = None,
-    stage_order: Iterable[str] | object = _OMITTED,
-    completed_stage_names: Iterable[str] | object = _OMITTED,
-    checkout_folders: Iterable[str] | object = _OMITTED,
-    github_lookup: bool | object = _OMITTED,
+    stage_order: Iterable[str] | object = OMITTED,
+    completed_stage_names: Iterable[str] | object = OMITTED,
+    checkout_folders: Iterable[str] | object = OMITTED,
+    github_lookup: bool | object = OMITTED,
 ) -> Configuration:
     """Validate a prospective configuration without changing persisted state."""
 
@@ -1155,26 +1156,26 @@ def validate_configuration_candidate(
     current: Configuration | None = None
     if _lstat(selected_paths.config_file) is not None:
         current = load_configuration(selected_paths)
-    if checkout_folders is _OMITTED and github_lookup is not _OMITTED:
+    if checkout_folders is OMITTED and github_lookup is not OMITTED:
         raise ConfigurationError(
             "Nyx configuration checkout folders must accompany the GitHub lookup"
         )
     validated_orders = {} if current is None else dict(current.stage_orders or {})
-    if stage_order is not _OMITTED:
+    if stage_order is not OMITTED:
         validated_order = _validate_stage_order(stage_order)
         if validated_order:
             validated_orders[str(root)] = validated_order
         else:
             validated_orders.pop(str(root), None)
     validated_completed = {} if current is None else dict(current.completed_stages or {})
-    if completed_stage_names is not _OMITTED:
-        validated_names = _validate_completed_stage_names(completed_stage_names)
+    if completed_stage_names is not OMITTED:
+        validated_names = validate_completed_stage_names(completed_stage_names)
         if validated_names:
             validated_completed[str(root)] = validated_names
         else:
             validated_completed.pop(str(root), None)
     validated_checkout = {} if current is None else dict(current.checkout_settings or {})
-    if checkout_folders is not _OMITTED:
+    if checkout_folders is not OMITTED:
         folders = _validate_checkout_folders(checkout_folders)
         if folders:
             if type(github_lookup) is not bool:
@@ -1194,10 +1195,10 @@ def save_configuration_owned(
     paths: StatePaths | None = None,
     deadline: float | None = None,
     deadline_ns: int | None = None,
-    stage_order: Iterable[str] | object = _OMITTED,
-    completed_stage_names: Iterable[str] | object = _OMITTED,
-    checkout_folders: Iterable[str] | object = _OMITTED,
-    github_lookup: bool | object = _OMITTED,
+    stage_order: Iterable[str] | object = OMITTED,
+    completed_stage_names: Iterable[str] | object = OMITTED,
+    checkout_folders: Iterable[str] | object = OMITTED,
+    github_lookup: bool | object = OMITTED,
 ) -> Configuration:
     """Persist validated configuration for a caller holding lifecycle claims.
 
@@ -1220,7 +1221,7 @@ def save_configuration_owned(
         checkout_folders=checkout_folders,
         github_lookup=github_lookup,
     )
-    return _save_configuration(
+    return persist_configuration(
         selected_paths,
         candidate.specification_root,
         candidate.stage_orders,

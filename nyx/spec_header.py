@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import uuid
 
-_HEADER_BYTE_LIMIT = 65536
+HEADER_BYTE_LIMIT = 65536
 _UTF8_BOM = b"\xef\xbb\xbf"
 # Byte forms of every separator recognized by str.splitlines(); a header cut
 # must follow one of them (or start the file after an optional BOM).
@@ -25,7 +25,7 @@ _CANONICAL_UUID = re.compile(
     r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
     r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?![0-9A-Fa-f])"
 )
-_HEADER_LABELS = (
+HEADER_LABELS = (
     "Package ID", "Program Membership", "Superseded By",
     "Completion Prerequisite",
 )
@@ -35,7 +35,7 @@ _HEADER_LABELS = (
 # exclusion.
 RETIRED_HEADER_LABELS = ("Prerequisite", "Claim")
 _HEADER_FIELD = re.compile(
-    r"^\s*\*{0,2}(" + "|".join(_HEADER_LABELS) + r")\*{0,2}\s*:\s?(.*)"
+    r"^\s*\*{0,2}(" + "|".join(HEADER_LABELS) + r")\*{0,2}\s*:\s?(.*)"
 )
 _BRANCH_FORBIDDEN = frozenset(" ~^:?*[\\`<>")
 _BRANCH_FORBIDDEN_SEQUENCES = ("..", "@{", "//")
@@ -66,7 +66,7 @@ def metadata_value(lines: list[str], label: str) -> str | None:
     return values[0] if values else None
 
 
-def _uuid(value: str) -> str | None:
+def canonical_uuid(value: str) -> str | None:
     """Return a canonical lowercase UUIDv4, or None for an unsafe value."""
     if not re.fullmatch(
         r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
@@ -80,12 +80,12 @@ def _uuid(value: str) -> str | None:
     return value if parsed.version == 4 and str(parsed) == value else None
 
 
-def _uuid_candidates(value: str) -> set[str]:
+def uuid_candidates(value: str) -> set[str]:
     """Collect all canonical IDs even when a Package ID scalar is malformed."""
     return {
         token
         for token in _CANONICAL_UUID.findall(value)
-        if _uuid(token) is not None
+        if canonical_uuid(token) is not None
     }
 
 
@@ -103,7 +103,7 @@ def _catalog_header_cut(data: bytes) -> int | None:
     return None
 
 
-def _catalog_anchor_text(data: bytes, *, cut: bool) -> str | None:
+def catalog_anchor_text(data: bytes, *, cut: bool) -> str | None:
     """Return the bounded anchor's UTF-8 text, or None when it is invalid.
 
     A single leading BOM is stripped, the header bound is enforced over the
@@ -113,15 +113,15 @@ def _catalog_anchor_text(data: bytes, *, cut: bool) -> str | None:
     if cut:
         offset = _catalog_header_cut(data)
         if offset is None:
-            if len(data) > _HEADER_BYTE_LIMIT:
+            if len(data) > HEADER_BYTE_LIMIT:
                 return None
             header = data
-        elif offset > _HEADER_BYTE_LIMIT:
+        elif offset > HEADER_BYTE_LIMIT:
             return None
         else:
             header = data[:offset]
     else:
-        if len(data) > _HEADER_BYTE_LIMIT:
+        if len(data) > HEADER_BYTE_LIMIT:
             return None
         header = data
     if header.startswith(_UTF8_BOM):
@@ -133,7 +133,7 @@ def _catalog_anchor_text(data: bytes, *, cut: bool) -> str | None:
 
 
 def read_header(data: bytes) -> tuple[list[str], str | None]:
-    text = _catalog_anchor_text(data, cut=True)
+    text = catalog_anchor_text(data, cut=True)
     if text is None:
         return [], "invalid_package"
     lines: list[str] = []
@@ -173,25 +173,25 @@ def parse_header(
     package_candidates: set[str] = set()
     package_values = scalar_values["Package ID"]
     for value in package_values:
-        package_candidates.update(_uuid_candidates(value))
+        package_candidates.update(uuid_candidates(value))
     package_id: str | None = None
     if len(package_values) == 1:
-        package_id = _uuid(package_values[0].strip())
+        package_id = canonical_uuid(package_values[0].strip())
     membership: str | None = None
     membership_values = scalar_values["Program Membership"]
     if len(membership_values) == 1:
-        membership = _uuid(membership_values[0].strip())
+        membership = canonical_uuid(membership_values[0].strip())
 
     successor: str | None = None
     successor_values = scalar_values["Superseded By"]
     if len(successor_values) == 1:
-        successor = _uuid(successor_values[0].strip())
+        successor = canonical_uuid(successor_values[0].strip())
         if successor is None or successor == package_id:
             successor = None
 
     relationship = {
         "prerequisites": [
-            {"target_package_id": _uuid(value.strip())}
+            {"target_package_id": canonical_uuid(value.strip())}
             for value in completion_rows
         ],
         "program": {

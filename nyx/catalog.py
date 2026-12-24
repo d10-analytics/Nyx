@@ -15,26 +15,26 @@ from .models import (
     MAX_REPORTED_FIELDS,
     MAX_TEXT_UNITS,
     SCHEMA_VERSION,
-    _safe_component,
-    _safe_text,
-    _text_units,
     canonical_digest,
+    safe_component,
+    safe_text,
+    text_units,
 )
 from .spec_header import (
-    _HEADER_BYTE_LIMIT,
-    _HEADER_LABELS,
+    HEADER_BYTE_LIMIT,
+    HEADER_LABELS,
     RETIRED_HEADER_LABELS,
-    _catalog_anchor_text,
-    _uuid,
-    _uuid_candidates,
     branch_name_is_lexical,
+    canonical_uuid,
+    catalog_anchor_text,
     metadata_value,
     parse_header,
     read_header,
+    uuid_candidates,
 )
 from .state import (
     CompletedStageError,
-    _validate_completed_stage_names,
+    validate_completed_stage_names,
 )
 
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
@@ -59,7 +59,7 @@ CATALOG_DIAGNOSTIC_MESSAGES = {
 # producer builds stays within the shared text bound.  Derived, not hard-coded:
 # a longer message text lowers the limit.
 _MAX_ADMITTED_PATH_UNITS = MAX_TEXT_UNITS - (
-    max(_text_units(text) for text in CATALOG_DIAGNOSTIC_MESSAGES.values()) + 2
+    max(text_units(text) for text in CATALOG_DIAGNOSTIC_MESSAGES.values()) + 2
 )
 
 # Raw header values the scan keeps for ``scan_package_heads``; the rendered
@@ -71,7 +71,7 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 # search never show one.
 _REPORTED_EXCLUSIONS = {
     label.translate(_ASCII_LOWER)
-    for label in (*_HEADER_LABELS, *RETIRED_HEADER_LABELS, "Status", "Target repo")
+    for label in (*HEADER_LABELS, *RETIRED_HEADER_LABELS, "Status", "Target repo")
 }
 _REPORTED_FIELD = re.compile(r"^\s*(?:\*\*)?([A-Z][^:*`<>|\[\]\x00-\x1f\x7f]{0,63}?)(?:\*\*:|:\*\*|:)(.*)$")
 
@@ -86,7 +86,7 @@ def _screen_text(value: str) -> str:
             break
         end += 1
     value = value[:end]
-    return value if _safe_text(value) else ""
+    return value if safe_text(value) else ""
 
 
 def _display_cleanup(value: str) -> str:
@@ -133,7 +133,7 @@ def _completion_policy(
     if values is None:
         return None
     try:
-        return _validate_completed_stage_names(values)
+        return validate_completed_stage_names(values)
     except (CompletedStageError, TypeError, ValueError):
         return _INVALID_POLICY
 
@@ -145,7 +145,7 @@ def _catalog_relative(path: Path, spec_root: Path) -> str:
 
 def _catalog_safe_component(value: str) -> bool:
     """Return whether a filesystem name can be admitted as a catalog component."""
-    return _safe_component(value)
+    return safe_component(value)
 
 
 def _catalog_diagnostic(code: str, package_path: str) -> dict[str, str]:
@@ -253,7 +253,7 @@ def _catalog_read_anchor(path: Path) -> tuple[bytes | None, str | None]:
             return None, "unreadable_anchor"
         try:
             with path.open("rb") as stream:
-                last_data = stream.read(_HEADER_BYTE_LIMIT + 3)
+                last_data = stream.read(HEADER_BYTE_LIMIT + 3)
         except OSError:
             return last_data, "unreadable_anchor"
         try:
@@ -282,7 +282,7 @@ _PROGRAM_FIELD = re.compile(
 
 
 def _program_candidate_ids(value: str) -> set[str]:
-    return _uuid_candidates(value)
+    return uuid_candidates(value)
 
 
 def _parse_program_descriptor(
@@ -309,7 +309,7 @@ def _parse_program_descriptor(
         and not has_forbidden_content
     )
     if valid:
-        program_id = _uuid(values["Program ID"][0].strip())
+        program_id = canonical_uuid(values["Program ID"][0].strip())
         title_value = values["Program Title"][0]
         if (
             program_id is None
@@ -366,7 +366,7 @@ def _scan_programs(
         diagnostics.append(_catalog_diagnostic("discovery_unavailable", _catalog_relative(namespace_path, spec_root)))
         return
     for child in children:
-        directory_id = _uuid(child.name)
+        directory_id = canonical_uuid(child.name)
         if directory_id is None:
             continue
         program_dir = namespace_path / child.name
@@ -383,7 +383,7 @@ def _scan_programs(
         if data is None:
             diagnostics.append(_catalog_diagnostic(read_diagnostic or "unreadable_anchor", program_path))
             continue
-        text = _catalog_anchor_text(data, cut=False)
+        text = catalog_anchor_text(data, cut=False)
         if text is None:
             diagnostics.append(_catalog_diagnostic("invalid_package", program_path))
             continue
@@ -506,7 +506,7 @@ def _scan_stage(
             # the directory test: an unadmitted name or an over-limit relative
             # path yields a diagnostic naming the admitted parent, never the
             # raw child, and marks the stage incomplete.
-            if not _safe_component(child.name) or _text_units(
+            if not safe_component(child.name) or text_units(
                 f"{parent_relative}/{child.name}"
             ) > _MAX_ADMITTED_PATH_UNITS:
                 discovery_diagnostics.append(
@@ -800,7 +800,7 @@ def _build_catalog(
     # an edge is resolved by the target it names alone.
     #
     # The completion policy is already canonical (sorted and unique) because it
-    # comes from ``_validate_completed_stage_names``.  An invalid or absent
+    # comes from ``validate_completed_stage_names``.  An invalid or absent
     # policy yields no terminal stages rather than surfacing a partial set.
     terminal_stages = tuple(completion_policy) if completion_policy else ()
     if configuration_revision is not None and not isinstance(configuration_revision, str):
@@ -967,7 +967,7 @@ def normalize_header_value(raw: str) -> str:
 
 def _is_branch_name(value: str) -> bool:
     """Lexical subset of ``git check-ref-format --branch`` plus the text bound."""
-    if _text_units(value) > MAX_TEXT_UNITS:
+    if text_units(value) > MAX_TEXT_UNITS:
         return False
     return branch_name_is_lexical(value)
 

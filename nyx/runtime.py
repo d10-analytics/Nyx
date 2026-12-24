@@ -484,12 +484,13 @@ def _paths(
     return state.state_paths(create=create, deadline=deadline, deadline_ns=deadline_ns)
 
 
-def _operation_lock(
+def operation_lock(
     paths: state.StatePaths,
     *,
     timeout: float = LOCK_TIMEOUT,
     deadline: float | None = None,
 ) -> _FileLock:
+    """Return the lock that serializes state-changing operations for ``paths``."""
     return _FileLock(paths.runtime_directory / "operation.lock", timeout=timeout, deadline=deadline)
 
 
@@ -830,16 +831,16 @@ class _ObservedRuntimeTree:
             before = parent.stat_child(name)
         except FileNotFoundError:
             return None
-        if state._is_reparse_or_link(path, before) or not stat.S_ISDIR(before.st_mode):
+        if state.is_reparse_or_link(path, before) or not stat.S_ISDIR(before.st_mode):
             raise state.AccountHomeError("Nyx state directory is not an ordinary directory")
         child = parent.open_child(name, path)
         try:
             after = child.stat_self()
-            if state._is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
+            if state.is_reparse_or_link(path, after) or not stat.S_ISDIR(after.st_mode):
                 raise state.AccountHomeError(
                     "Nyx state directory is not an ordinary directory"
                 )
-            if state._identity(before) != state._identity(after):
+            if state.stat_identity(before) != state.stat_identity(after):
                 raise state.AccountHomeError("Nyx state directory changed during admission")
             return child
         except BaseException:
@@ -1082,7 +1083,7 @@ def observe_runtime() -> RuntimeObservation:
     paths: state.StatePaths | None = None
     tree: _ObservedRuntimeTree | None = None
     try:
-        paths = state._fixed_state_paths()
+        paths = state.fixed_state_paths()
         tree = _ObservedRuntimeTree(paths)
         admission = tree.open()
         if admission == "absent":
@@ -1685,7 +1686,7 @@ def setup(
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise StartupError("Nyx setup timed out") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         _require_deadline(deadline)
         lease = _lease_lock(paths, timeout=0.0, deadline=deadline)
         if not lease.acquire(blocking=False):
@@ -1698,7 +1699,7 @@ def setup(
                 raise ActiveInstanceError("stop Nyx before changing its specification root")
             return current
         lease.close()
-        return state._save_configuration(
+        return state.persist_configuration(
             paths, root, deadline=deadline, deadline_ns=deadline_ns
         )
 
@@ -1731,7 +1732,7 @@ def start() -> str:
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise StartupError("Nyx startup timed out") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         state.load_configuration(paths)
         _require_deadline(deadline)
         lease = _lease_lock(paths, timeout=0.0, deadline=deadline)
@@ -1804,7 +1805,7 @@ def stop() -> str:
         paths = _paths(create=True, deadline=deadline, deadline_ns=deadline_ns)
     except TimeoutError as error:
         raise ShutdownTimeoutError("Nyx shutdown timed out; ownership was retained") from error
-    with _operation_lock(paths, deadline=deadline):
+    with operation_lock(paths, deadline=deadline):
         _require_deadline(deadline)
         lease_path = paths.runtime_directory / "lease.lock"
         lease_snapshot = _read_metadata(lease_path)
@@ -1839,7 +1840,7 @@ def stop() -> str:
     # or removing state, preserving exclusion from start/setup mutations.
     terminal_absence_seen = False
     while time.monotonic() < deadline:
-        operation = _operation_lock(paths, timeout=0.0, deadline=deadline)
+        operation = operation_lock(paths, timeout=0.0, deadline=deadline)
         probe: _ExistingLock | None = None
         try:
             if not operation.acquire(blocking=False):
