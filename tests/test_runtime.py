@@ -572,11 +572,33 @@ def test_readiness_publication_rejects_expiry_before_creating_temp_record():
     with TemporaryDirectory() as temporary:
         paths, _, _ = _fixture(Path(temporary))
         instance = runtime.Instance("instance", runtime.URL, "capability", "127.0.0.1:1")
-        with patch.object(runtime.tempfile, "mkstemp") as mkstemp, pytest.raises(
-            runtime.StartupError
+        with patch.object(state.tempfile, "mkstemp") as mkstemp, pytest.raises(
+            runtime.StartupError, match="timed out before readiness publication"
         ):
             runtime._write_instance(paths, instance, deadline=time.monotonic() - 1)
         mkstemp.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["replace", "directory_sync", "snapshot"])
+def test_readiness_publication_failure_leaves_no_record_or_temporary(failure):
+    with TemporaryDirectory() as temporary:
+        paths, _, _ = _fixture(Path(temporary))
+        instance = runtime.Instance("instance", runtime.URL, "capability", "127.0.0.1:1")
+        target = {
+            "replace": (state.os, "replace"),
+            "directory_sync": (state, "_sync_directory"),
+            "snapshot": (runtime, "_record_snapshot"),
+        }[failure]
+        with patch.object(*target, side_effect=OSError("injected")), pytest.raises(
+            runtime.StartupError, match="could not publish readiness"
+        ):
+            runtime._write_instance(paths, instance, deadline=time.monotonic() + 30)
+        leftovers = [
+            entry.name
+            for entry in paths.runtime_directory.iterdir()
+            if entry.name == "instance.json" or entry.name.startswith(".instance.json.")
+        ]
+        assert leftovers == []
 
 
 def test_tcp_control_does_not_require_unix_socket_or_uid(monkeypatch):
