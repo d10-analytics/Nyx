@@ -1391,6 +1391,34 @@ def test_schema_two_owner_settings_rewrite_only_on_setup_with_equal_revision():
         assert rewritten.revision == loaded.revision == state.configuration_revision(paths)
 
 
+@pytest.mark.parametrize("operation", ["save_settings", "save_checkout_settings"])
+def test_application_settings_save_refuses_a_saved_root_marked_as_reparse_point(operation):
+    with TemporaryDirectory() as temporary:
+        paths, _, specification_root = _fixture(Path(temporary))
+        initial = state.load_configuration(paths)
+        application = runtime.ApplicationRuntime(
+            port=runtime.PORT,
+            deadline=time.monotonic() + 5,
+            workers=runtime.CatalogWorkerManager(),
+        )
+        application.capture_configuration(initial, paths)
+        application.admit_catalog()
+        before = paths.config_file.read_bytes()
+        marked = specification_root.resolve()
+
+        def is_junction(self: Path) -> bool:
+            return self == marked
+
+        arguments = (
+            (["Queue"],) if operation == "save_settings" else ([], False)
+        )
+        with patch.object(Path, "is_junction", is_junction, create=True):
+            with pytest.raises(state.SpecificationRootError, match="link or reparse point"):
+                getattr(application, operation)(initial.revision, *arguments)
+        assert paths.config_file.read_bytes() == before
+        application.shutdown(time.monotonic() + 2)
+
+
 def test_application_settings_save_conflict_and_restart_persistence():
     with TemporaryDirectory() as temporary:
         paths, _, specification_root = _fixture(Path(temporary))

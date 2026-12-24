@@ -2057,3 +2057,54 @@ def test_configuration_failure_after_the_shared_replacement_stays_a_commit_verif
             second.resolve()
         )
         assert sorted(item.name for item in paths.config_directory.iterdir()) == ["config.json"]
+
+
+def _junction_only(target: Path):
+    """Report a link or reparse point for ``target`` through ``Path.is_junction`` only."""
+
+    def is_junction(self: Path) -> bool:
+        return self == target
+
+    return patch.object(Path, "is_junction", is_junction, create=True)
+
+
+def test_save_and_scan_refuse_a_root_whose_resolved_path_is_a_reparse_point():
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = isolated_home(root)
+        saved_root = isolated_root(root, "saved-root")
+        marked = isolated_root(root, "marked-root")
+        home_patch, uid_patch = configure_home(home)
+        with home_patch, uid_patch:
+            state.setup(saved_root)
+            paths = state.state_paths()
+            before = paths.config_file.read_bytes()
+            with _junction_only(marked.resolve()):
+                with pytest.raises(state.SpecificationRootError, match="link or reparse point"):
+                    state.setup(marked)
+                assert paths.config_file.read_bytes() == before
+                with pytest.raises(state.SpecificationRootError, match="link or reparse point"):
+                    state.validate_configuration_candidate(marked, paths=paths)
+                assert paths.config_file.read_bytes() == before
+                with pytest.raises(ValueError, match="specification root cannot be read"):
+                    scan_catalog(marked)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires a native Windows junction")
+def test_setup_of_a_real_junction_root_persists_its_literal_target():
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        home = isolated_home(root)
+        actual = isolated_root(root, "actual-root")
+        junction = root / "root-junction"
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction), str(actual)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr
+        home_patch, uid_patch = configure_home(home)
+        with home_patch, uid_patch:
+            result = state.setup(junction)
+        assert result.specification_root == actual.resolve()
