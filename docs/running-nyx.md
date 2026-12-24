@@ -1348,11 +1348,11 @@ exactly these values:
 **Nyx observations (same provider and state).** Save the root as the
 workspace and open the board, then record for each row below what Nyx shows.
 The code expects the following when the reparse bit is set on the root. Save
-refuses the root: `nyx --setup` reports `specification root is a link or
-reparse point`, the desktop shows its existing validation message, and the
-previous workspace stays in place. When Save refuses the root, record the
-remaining observation rows (board, cards, issues panel, repository folder,
-`spec.md` entry, header reading) as `not reached`. The descendant expectations
+refuses the root. The desktop shows `Nyx workspace could not be validated`,
+and any previous workspace stays in place. This host has no `nyx --setup`.
+When Save refuses the root, record the remaining observation rows (board,
+cards, issues panel, repository folder, `spec.md` entry, header reading) as
+`not reached`. The descendant expectations
 that follow apply only to a root without the reparse bit: a reparse repository
 or stage folder is skipped silently if its name ends in `.md`; any other one is
 reported as an incomplete-discovery issue, and a reparse `spec.md` still
@@ -1361,7 +1361,7 @@ whether each state matches those expectations.
 
 | Observation | Record |
 | --- | --- |
-| Save with `specs` as the workspace root | Accepted or refused, and any message shown (expected for a reparse root: refused with `specification root is a link or reparse point`) |
+| Save with `specs` as the workspace root | Accepted or refused, and any message shown (expected for a reparse root: refused with `Nyx workspace could not be validated`) |
 | Board after Save | Cards listed, or `not reached` when Save refused the root |
 | Cards listed | Card count against the number of specifications that exist |
 | Workspace or refresh issues panel | Present or absent, and the issue codes and paths shown |
