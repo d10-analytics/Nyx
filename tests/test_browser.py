@@ -36,7 +36,7 @@ from nyx.models import SCHEMA_VERSION, canonical_digest, parse_catalog
 from nyx.server import (
     CatalogError,
     InvalidCheckoutFolders,
-    _create_application_server,
+    create_application_server,
     create_server,
 )
 from nyx.state import DEFAULT_CHECKOUT_GITHUB_LOOKUP
@@ -777,7 +777,7 @@ def page_launcher(browser, launch_timeout_ms=15000):
             application = ApplicationRuntime(
                 port=0,
                 deadline=time.monotonic() + 5,
-                server_factory=lambda **kwargs: _create_application_server(
+                server_factory=lambda **kwargs: create_application_server(
                     provider=client,
                     port=kwargs["port"],
                     settings_provider=kwargs["settings_provider"],

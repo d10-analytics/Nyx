@@ -1434,7 +1434,7 @@ def test_shared_packaged_check_drives_presentation_and_worker_selection(
 
     # Packaged by the shared check alone: no interpreter frozen marker.
     monkeypatch.delattr(sys, "frozen", raising=False)
-    monkeypatch.setattr(state, "_is_packaged_application", lambda: True)
+    monkeypatch.setattr(state, "is_packaged_application", lambda: True)
     records, load_qt = _in_process_startup_failure_qt()
     monkeypatch.setattr(desktop, "_load_qt", load_qt)
     with _home_patches(home)[0]:
@@ -1450,7 +1450,7 @@ def test_shared_packaged_check_drives_presentation_and_worker_selection(
 
     # Not packaged by the shared check, although the interpreter is frozen.
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(state, "_is_packaged_application", lambda: False)
+    monkeypatch.setattr(state, "is_packaged_application", lambda: False)
     records, load_qt = _in_process_startup_failure_qt()
     monkeypatch.setattr(desktop, "_load_qt", load_qt)
     with _home_patches(home)[0]:
@@ -1478,7 +1478,7 @@ def test_packaged_startup_failure_reuses_a_running_application_without_its_loop(
         desktop, "_keep_failure_status_on_platform_exit", lambda: armed.append(True)
     )
     monkeypatch.setattr(desktop.runtime, "desktop_host", lambda: True)
-    monkeypatch.setattr(state, "_is_packaged_application", lambda: True)
+    monkeypatch.setattr(state, "is_packaged_application", lambda: True)
     monkeypatch.setattr(desktop, "_load_qt", load_qt)
     with _home_patches(home)[0]:
         assert desktop.main([]) == 1

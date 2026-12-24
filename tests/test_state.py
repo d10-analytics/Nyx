@@ -786,7 +786,7 @@ def test_state_admission_is_portable_across_platform_labels():
             Path, "home", return_value=home
         ):
             paths = state.state_paths(create=True)
-            state._save_configuration(paths, spec_root.resolve())
+            state.persist_configuration(paths, spec_root.resolve())
         assert paths.config_file.exists()
 
 
@@ -1219,9 +1219,9 @@ def test_persisted_configuration_inside_a_packaged_footprint_stays_unavailable(
     home_patch, uid_patch = configure_home(home)
     with home_patch, uid_patch:
         paths = state.state_paths(create=True)
-        state._save_configuration(paths, external.resolve())
+        state.persist_configuration(paths, external.resolve())
         assert state.load_configuration(paths).specification_root == external.resolve()
-        state._save_configuration(paths, inside.resolve())
+        state.persist_configuration(paths, inside.resolve())
         with pytest.raises(state.ConfigurationError):
             state.load_configuration(paths)
         with pytest.raises(state.ConfigurationError):
@@ -1663,7 +1663,7 @@ def test_save_paths_carry_checkout_settings_and_revision_covers_them():
             legacy = {"schema_version": 3, "specification_root": str(first.resolve())}
             _write_record(paths, legacy)
             legacy_revision = state.configuration_revision(paths)
-            state._save_configuration(paths, first.resolve())
+            state.persist_configuration(paths, first.resolve())
             assert json.loads(paths.config_file.read_bytes())["schema_version"] == 4
             assert state.configuration_revision(paths) == legacy_revision
 
@@ -1877,7 +1877,7 @@ def test_atomic_replace_replaces_the_target_and_leaves_no_temporary():
         target = directory / "record.json"
         target.write_bytes(b"old")
 
-        state._atomic_replace(directory, target, b"new", prefix=".record.json.")
+        state.atomic_replace(directory, target, b"new", prefix=".record.json.")
 
         assert target.read_bytes() == b"new"
         assert sorted(item.name for item in directory.iterdir()) == ["record.json"]
@@ -1890,7 +1890,7 @@ def test_atomic_replace_failure_keeps_the_target_and_removes_the_temporary():
         target.write_bytes(b"old")
 
         with patch.object(state.os, "replace", side_effect=OSError("injected")), pytest.raises(OSError):
-            state._atomic_replace(directory, target, b"new", prefix=".record.json.")
+            state.atomic_replace(directory, target, b"new", prefix=".record.json.")
 
         assert target.read_bytes() == b"old"
         assert sorted(item.name for item in directory.iterdir()) == ["record.json"]
@@ -1902,9 +1902,9 @@ def test_atomic_replace_reports_a_failure_after_the_replacement_as_replaced():
         target = directory / "record.json"
 
         with patch.object(state, "_sync_directory", side_effect=OSError("injected")), pytest.raises(
-            state._ReplaceVerificationError
+            state.ReplaceVerificationError
         ) as raised:
-            state._atomic_replace(directory, target, b"new", prefix=".record.json.")
+            state.atomic_replace(directory, target, b"new", prefix=".record.json.")
 
         assert raised.value.replaced is True
         assert target.read_bytes() == b"new"
@@ -1916,7 +1916,7 @@ def test_atomic_replace_rejects_an_expired_deadline_as_an_os_error():
         target = directory / "record.json"
 
         with pytest.raises(OSError) as raised:
-            state._atomic_replace(
+            state.atomic_replace(
                 directory, target, b"new", prefix=".record.json.", deadline_ns=time.monotonic_ns() - 1
             )
 

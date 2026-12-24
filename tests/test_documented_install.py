@@ -939,7 +939,7 @@ def test_checkout_documentation_drops_the_cached_only_wording():
 def test_documented_header_limits_match_the_catalog():
     document = (REPOSITORY_ROOT / "docs" / "specification-reference.md").read_text(encoding="utf-8")
     normalized = re.sub(r"\s+", " ", document)
-    limit = f"{catalog._HEADER_BYTE_LIMIT:,}"
+    limit = f"{catalog.HEADER_BYTE_LIMIT:,}"
     assert "A single leading UTF-8 byte order mark (BOM) is ignored" in normalized
     assert f"The header limit is {limit} bytes" in normalized
     assert f"A whole `program.md` descriptor obeys the same {limit}-byte limit" in normalized

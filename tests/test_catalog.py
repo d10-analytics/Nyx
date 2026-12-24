@@ -19,9 +19,9 @@ from nyx.models import (
     MAX_TEXT_UNITS,
     SCHEMA_VERSION,
     CatalogEntry,
-    _text_units,
     canonical_digest,
     parse_catalog,
+    text_units,
 )
 
 V1 = """# Example
@@ -1514,7 +1514,7 @@ def test_bom_header_and_program_descriptor_through_both_producers(tmp_path):
 def test_anchor_header_byte_bound_through_both_producers(tmp_path):
     package_id = "33333333-3333-4333-8333-333333333333"
     bom = b"\xef\xbb\xbf"
-    limit = catalog._HEADER_BYTE_LIMIT
+    limit = catalog.HEADER_BYTE_LIMIT
     root = tmp_path / "at-limit"
     package_bytes(root, "Queue", "cut-at-limit", header_with_cut(limit, package_id))
     package_bytes(root, "Queue", "no-cut-at-limit", header_without_cut(limit, package_id))
@@ -1545,7 +1545,7 @@ def test_anchor_header_byte_bound_through_both_producers(tmp_path):
 
 def test_anchor_program_descriptor_bound_through_both_producers(tmp_path):
     program_id = "99999999-9999-4999-8999-999999999999"
-    limit = catalog._HEADER_BYTE_LIMIT
+    limit = catalog.HEADER_BYTE_LIMIT
     core = b"Program ID: " + program_id.encode() + b"\nProgram Title: Core\n"
 
     at_limit = tmp_path / "at-limit"
@@ -1604,7 +1604,7 @@ def test_anchor_changed_during_read_through_stream_wrapper(tmp_path):
 
 def test_anchor_bounded_read_bytes_through_stream_wrapper(tmp_path):
     package_id = "55555555-5555-4555-8555-555555555555"
-    limit = catalog._HEADER_BYTE_LIMIT
+    limit = catalog.HEADER_BYTE_LIMIT
     root = tmp_path / "specs"
     package = package_bytes(
         root,
@@ -1662,7 +1662,7 @@ def test_pattern_scan_is_linear_over_long_header_fields(tmp_path):
         root / "Fictional" / "Reference" / "Programs" / program_id / "program.md"
     )
     for fixture in fixtures:
-        assert fixture.stat().st_size <= catalog._HEADER_BYTE_LIMIT, fixture
+        assert fixture.stat().st_size <= catalog.HEADER_BYTE_LIMIT, fixture
 
     started = time.perf_counter()
     value = json.loads(catalog.build_catalog(root))
@@ -1845,7 +1845,7 @@ def test_nested_admission_unsafe_link_and_file_in_grouping_folder(tmp_path) -> N
 
 def test_nested_admission_path_bound_is_derived_from_the_message_table() -> None:
     longest = max(
-        _text_units(text) for text in catalog.CATALOG_DIAGNOSTIC_MESSAGES.values()
+        text_units(text) for text in catalog.CATALOG_DIAGNOSTIC_MESSAGES.values()
     )
     assert MAX_TEXT_UNITS == 1024
     assert catalog._MAX_ADMITTED_PATH_UNITS == 996
@@ -1871,7 +1871,7 @@ def test_nested_admission_path_bound_admits_p_and_excludes_p_plus_one(tmp_path) 
     package(root, "Queue", "ok", "# Ok\n")
     target = _nested_directories(root, ["a" * 200, "b" * 200, "c" * 200, "d" * 200, "e" * 176])
     at_limit = target.relative_to(root).as_posix()
-    assert _text_units(at_limit) == 996
+    assert text_units(at_limit) == 996
     target.joinpath("spec.md").write_text("# At limit\n", encoding="utf-8")
     value = json.loads(catalog.scan_catalog(root))
     assert value["discovery_diagnostics"] == []
@@ -1887,7 +1887,7 @@ def test_nested_admission_path_bound_admits_p_and_excludes_p_plus_one(tmp_path) 
     root = tmp_path / "over-limit"
     package(root, "Queue", "ok", "# Ok\n")
     target = _nested_directories(root, ["a" * 200, "b" * 200, "c" * 200, "d" * 200, "e" * 177])
-    assert _text_units(target.relative_to(root).as_posix()) == 997
+    assert text_units(target.relative_to(root).as_posix()) == 997
     value, diagnostics = _bound_diagnostics(root, target)
     assert value["discovery_diagnostics"] == diagnostics
     assert {entry["package_path"] for entry in value["entries"]} == {"Fictional/Queue/ok"}
@@ -1904,7 +1904,7 @@ def test_nested_admission_path_bound_admits_p_and_excludes_p_plus_one(tmp_path) 
     )
     astral = target.relative_to(root).as_posix()
     assert len(astral) <= 996
-    assert _text_units(astral) == 997
+    assert text_units(astral) == 997
     value, diagnostics = _bound_diagnostics(root, target)
     assert value["discovery_diagnostics"] == diagnostics
     assert {entry["package_path"] for entry in value["entries"]} == {"Fictional/Queue/ok"}
@@ -1916,7 +1916,7 @@ def test_nested_admission_path_bound_admits_p_and_excludes_p_plus_one(tmp_path) 
     target = _nested_directories(root, ["a" * 200, "b" * 200, "c" * 200, "d" * 200, "e" * 167])
     notes = target / "notes.txt"
     notes.write_text("notes\n", encoding="utf-8")
-    assert _text_units(notes.relative_to(root).as_posix()) == 997
+    assert text_units(notes.relative_to(root).as_posix()) == 997
     value = json.loads(catalog.scan_catalog(root))
     assert value["discovery_diagnostics"] == [{
         "code": "discovery_unavailable",
@@ -1946,7 +1946,7 @@ def test_nested_admission_deep_unreadable_folders_keep_messages_bounded(tmp_path
     deepest = _nested_directories(root, ["a" * 200] * 5)
     fourth = deepest.parent
     fourth_relative = fourth.relative_to(root).as_posix()
-    assert _text_units(fourth_relative) == 819
+    assert text_units(fourth_relative) == 819
     deepest.chmod(0)
     try:
         value = json.loads(catalog.scan_catalog(root))
@@ -1958,7 +1958,7 @@ def test_nested_admission_deep_unreadable_folders_keep_messages_bounded(tmp_path
     }]
     assert {entry["package_path"] for entry in value["entries"]} == {"Fictional/Queue/ok"}
     assert parse_catalog(value).as_dict() == value
-    assert all(_text_units(message) <= MAX_TEXT_UNITS for message in messages(value))
+    assert all(text_units(message) <= MAX_TEXT_UNITS for message in messages(value))
 
     # An unreadable directory exactly at P units yields its own diagnostic.
     root = tmp_path / "at-bound"
@@ -1967,7 +1967,7 @@ def test_nested_admission_deep_unreadable_folders_keep_messages_bounded(tmp_path
         root, ["a" * 200, "b" * 200, "c" * 200, "d" * 200, "e" * 176]
     )
     unreadable_relative = unreadable.relative_to(root).as_posix()
-    assert _text_units(unreadable_relative) == 996
+    assert text_units(unreadable_relative) == 996
     unreadable.chmod(0)
     try:
         value = json.loads(catalog.scan_catalog(root))
@@ -1977,10 +1977,10 @@ def test_nested_admission_deep_unreadable_folders_keep_messages_bounded(tmp_path
         "code": "discovery_unavailable",
         "message": f"discovery unavailable: {unreadable_relative}",
     }]
-    assert _text_units(value["discovery_diagnostics"][0]["message"]) == 1019
+    assert text_units(value["discovery_diagnostics"][0]["message"]) == 1019
     assert {entry["package_path"] for entry in value["entries"]} == {"Fictional/Queue/ok"}
     assert parse_catalog(value).as_dict() == value
-    assert all(_text_units(message) <= MAX_TEXT_UNITS for message in messages(value))
+    assert all(text_units(message) <= MAX_TEXT_UNITS for message in messages(value))
 
 
 def test_duplicate_package_id_rows_leave_target_identity_invalid(tmp_path):
@@ -2154,7 +2154,7 @@ def test_package_head_branch_limit_is_utf16_units(tmp_path) -> None:
     package(root, "Drafts", "at", f"# At\nBranch: {'b' * 1022}{astral}\n")
     package(root, "Drafts", "over", f"# Over\nBranch: {'b' * 1023}{astral}\n")
     by_name = _heads_by_name(catalog.scan_package_heads(root))
-    assert _text_units(by_name["at"].branch.name) == MAX_TEXT_UNITS
+    assert text_units(by_name["at"].branch.name) == MAX_TEXT_UNITS
     assert by_name["at"].branch.status == "declared"
     assert by_name["over"].branch == catalog.BranchHead("invalid", None)
 
@@ -2441,7 +2441,7 @@ def test_scan_package_records_are_frozen(tmp_path) -> None:
 
 def test_scan_package_record_path_reads_back_a_section_past_the_header_limit(tmp_path) -> None:
     root = tmp_path / "specs"
-    filler = "x" * (catalog._HEADER_BYTE_LIMIT + 100)
+    filler = "x" * (catalog.HEADER_BYTE_LIMIT + 100)
     package(
         root, "Queue", "long",
         f"# Long\nPackage ID: {SCAN_ID_A}\nStatus: ready\n\n## Notes\n{filler}\n\n"
@@ -2449,7 +2449,7 @@ def test_scan_package_record_path_reads_back_a_section_past_the_header_limit(tmp
     )
     (record,) = catalog.scan_packages(root).records
     text = (root / record.package_path / "spec.md").read_text(encoding="utf-8")
-    assert text.index("## File boundaries") > catalog._HEADER_BYTE_LIMIT
+    assert text.index("## File boundaries") > catalog.HEADER_BYTE_LIMIT
     assert text.endswith("| T1 | `a.py` |\n")
     assert record.package_id == SCAN_ID_A
 
