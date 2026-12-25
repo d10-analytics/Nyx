@@ -1369,7 +1369,9 @@ def test_cached_default_and_local_default_for_a_fresh_clone(tmp_path):
     assert item["local_default"]["vs_cached"] == {
         "basis": "cached", "relation": "equal", "ahead": 0, "behind": 0, "objects_from": None
     }
-    assert document["repositories"][0]["default_branch"] == {"name": "trunk", "sha": None}
+    assert document["repositories"][0]["default_branch"] == {
+        "name": "trunk", "sha": None, "ci": None
+    }
     assert_cached_everywhere(document)
 
 
@@ -1466,7 +1468,9 @@ def test_clones_with_different_origin_heads_leave_the_group_default_null(tmp_pat
 
     document = collect([folder])
 
-    assert document["repositories"][0]["default_branch"] == {"name": None, "sha": None}
+    assert document["repositories"][0]["default_branch"] == {
+        "name": None, "sha": None, "ci": None
+    }
     assert find_clone(document, first)["cached_default"]["name"] == "trunk"
     assert find_clone(document, second)["cached_default"]["name"] == "dev"
 
@@ -3150,10 +3154,10 @@ def test_live_values_and_comparisons_without_changing_any_clone(tmp_path):
 
     assert {path: fingerprint(path) for path in clones} == before
     group = group_of(document, main)
-    assert document["schema_version"] == 13
+    assert document["schema_version"] == 14
     assert group["remote"]["check"] == {"status": "live", "reason": None}
-    assert group["default_branch"] == {"name": "trunk", "sha": pushed}
-    assert set(group["default_branch"]) == {"name", "sha"}
+    assert group["default_branch"] == {"name": "trunk", "sha": pushed, "ci": None}
+    assert set(group["default_branch"]) == {"name", "sha", "ci"}
     item = find_clone(document, main)
     default = item["local_default"]
     assert set(default) == {"name", "sha", "vs_remote", "vs_cached"}
@@ -3179,7 +3183,7 @@ def test_live_values_and_comparisons_without_changing_any_clone(tmp_path):
     }
 
     no_name = group_of(document, detached_clone)
-    assert no_name["default_branch"] == {"name": None, "sha": head}
+    assert no_name["default_branch"] == {"name": None, "sha": head, "ci": None}
     assert find_clone(document, detached_clone)["local_default"] is None
     nothing = group_of(document, empty_clone)
     assert nothing["remote"]["check"] == {"status": "live", "reason": None}
@@ -3747,7 +3751,7 @@ def test_live_documents_parse_and_keep_a_stable_digest(tmp_path):
     second_text, second, _ = collect_text([folder], remote_checks=True)
     off = collect_text([folder])[1]
 
-    assert first["schema_version"] == 13
+    assert first["schema_version"] == 14
     borrowed = find_clone(first, lagging)["local_default"]["vs_remote"]
     assert borrowed["objects_from"] == real(holder)
     assert group_of(first, gone)["remote"]["check"]["reason"] == "not_found"
@@ -7637,7 +7641,7 @@ def test_parser_rejects_a_containment_invariant_violation_under_a_valid_digest(s
 
 def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sample):
     document, _folder = sample
-    assert document["schema_version"] == 13 == models.CHECKOUTS_SCHEMA_VERSION
+    assert document["schema_version"] == 14 == models.CHECKOUTS_SCHEMA_VERSION
     previous = doc_copy(document)
     previous["schema_version"] = 2
     for clone_item in all_clones(previous):
@@ -7648,12 +7652,94 @@ def test_parser_refuses_a_schema_2_document_and_reads_only_the_current_schema(sa
         models.parse_checkouts(redigest(previous))
     # The immediately previous schema is refused too: no reader for it remains.
     stale = doc_copy(document)
-    stale["schema_version"] = 12
-    for clone_item in all_clones(stale):
-        for branch in clone_item["branches"] or []:
-            del branch["checkout_skipped"]
+    stale["schema_version"] = 13
+    for repository in stale["repositories"]:
+        if repository["default_branch"] is not None:
+            del repository["default_branch"]["ci"]
     with pytest.raises(models.ProtocolError, match="unsupported schema version"):
         models.parse_checkouts(redigest(stale))
+
+
+@posix_only
+def test_parser_accepts_each_ci_state_from_a_live_check_and_lookup(
+    tmp_path, monkeypatch
+):
+    folder = merged_world(tmp_path)
+    head = rev(tmp_path / "served" / "remote.git", "refs/heads/trunk")
+    install_fake_gh(
+        tmp_path, monkeypatch,
+        stdout=rollup_answer(list(MERGED_WORLD_BRANCHES), {}, head),
+    )
+    document = github_collect(folder)
+    assert document["repositories"][0]["default_branch"] == {
+        "name": "trunk", "sha": head, "ci": "passed"
+    }
+
+    for value in ("passed", "pending", "failed", None):
+        candidate = doc_copy(document)
+        candidate["repositories"][0]["default_branch"]["ci"] = value
+        parsed = models.parse_checkouts(redigest(candidate))
+        assert parsed["repositories"][0]["default_branch"]["ci"] == value
+
+
+@posix_only
+def test_parser_refuses_ci_keys_values_and_conditions_its_live_lookup_cannot_meet(
+    tmp_path, monkeypatch
+):
+    folder = merged_world(tmp_path)
+    head = rev(tmp_path / "served" / "remote.git", "refs/heads/trunk")
+    install_fake_gh(
+        tmp_path, monkeypatch,
+        stdout=rollup_answer(list(MERGED_WORLD_BRANCHES), {}, head),
+    )
+    document = github_collect(folder)
+    assert document["repositories"][0]["default_branch"]["ci"] == "passed"
+
+    def default_branch(target):
+        return target["repositories"][0]["default_branch"]
+
+    def refusal(mutate) -> str:
+        broken = doc_copy(document)
+        mutate(broken)
+        return refusal_of(broken)
+
+    def missing_ci(target):
+        del default_branch(target)["ci"]
+
+    def extra_key(target):
+        default_branch(target)["extra"] = 1
+
+    assert refusal(missing_ci) == "repositories[0].default_branch has an invalid shape"
+    assert refusal(extra_key) == "repositories[0].default_branch has an invalid shape"
+
+    for value in ("unknown", "SUCCESS", "passed ", 1, True, [], {}):
+        broken = doc_copy(document)
+        default_branch(broken)["ci"] = value
+        assert refusal_of(broken) == (
+            "repositories[0].default_branch.ci must be null or one of passed, pending or failed"
+        ), value
+
+    def recorded_check(target):
+        target["repositories"][0]["remote"]["check"] = {
+            "status": "recorded", "reason": "failed", "checked_at": "2026-10-24T00:00:00Z"
+        }
+
+    def failed_check(target):
+        target["repositories"][0]["remote"]["check"] = {"status": "failed", "reason": "failed"}
+        default_branch(target)["sha"] = None
+
+    def failed_lookup(target):
+        target["repositories"][0]["pr_lookup"] = lookup("unavailable", "failed")
+
+    def null_sha(target):
+        default_branch(target)["sha"] = None
+
+    expected = (
+        "repositories[0].default_branch.ci requires a live remote check, "
+        "a live pull-request lookup and a non-null sha"
+    )
+    for mutate in (recorded_check, failed_check, failed_lookup, null_sha):
+        assert refusal(mutate) == expected, mutate.__name__
 
 
 # ---------------------------------------------------------------------------
@@ -8600,10 +8686,10 @@ def test_parser_refuses_a_skipped_checkout_mutation(tmp_path):
     assert "checkout_skipped must be a boolean" in refusal_of(untyped)
 
     previous = doc_copy(document)
-    previous["schema_version"] = 12
-    for clone_item in all_clones(previous):
-        for item in clone_item["branches"] or []:
-            del item["checkout_skipped"]
+    previous["schema_version"] = 13
+    for repository in previous["repositories"]:
+        if repository["default_branch"] is not None:
+            del repository["default_branch"]["ci"]
     assert refusal_of(previous) == "unsupported schema version"
 
 
@@ -8613,6 +8699,9 @@ def test_parser_refuses_a_skipped_checkout_mutation(tmp_path):
 
 GITHUB_URL = "https://github.com/acme/widget.git"
 GITHUB_KEY = "github.com/acme/widget"
+CI_SELECTION = (
+    "defaultBranchRef { target { ... on Commit { oid statusCheckRollup { state } } } }"
+)
 PR_NODE = {
     "number": 7,
     "state": "MERGED",
@@ -8811,6 +8900,7 @@ def test_one_gh_call_per_repository_carries_every_distinct_branch_name_in_a_body
     document = github_collect(folder)
 
     [call] = fake.calls()
+    assert len(fake.calls()) == 1
     assert call.args[:5] == ["api", "graphql", "--hostname", "github.com", "--input"]
     assert len(call.args) == 6
     assert call.input_path == call.args[5]
@@ -8823,6 +8913,7 @@ def test_one_gh_call_per_repository_carries_every_distinct_branch_name_in_a_body
     query = request["query"]
     assert "repository(owner: $owner, name: $name)" in query
     assert "__typename" in query
+    assert CI_SELECTION in query
     assert query.count("pullRequests(") == len(names)
     for index in range(len(names)):
         assert (
@@ -8901,9 +8992,11 @@ def test_a_repository_with_no_local_branch_still_makes_its_one_call(
     document = github_collect(folder)
 
     [call] = fake.calls()
+    assert len(fake.calls()) == 1
     request = json.loads(call.body)
     assert request["variables"] == {"owner": "acme", "name": "widget"}
     assert "__typename" in request["query"]
+    assert CI_SELECTION in request["query"]
     assert "pullRequests" not in request["query"]
     assert lookup_of(document) == expected
 
@@ -8931,6 +9024,7 @@ def test_only_a_github_host_with_an_owner_and_repository_path_is_called(
     if host is None:
         assert fake.calls() == []
         assert lookup_of(document) == lookup("off", "not_github")
+        assert document["repositories"][0]["default_branch"]["ci"] is None
     else:
         [call] = fake.calls()
         assert call.args[2:4] == ["--hostname", host]
@@ -9000,6 +9094,7 @@ def test_lookup_off_makes_no_call_and_reports_the_setting(tmp_path, monkeypatch)
     assert baseline["github_lookup"] == "off"
     assert lookup_of(baseline) == lookup("off", "setting_off")
     assert baseline["repositories"][0]["remote"]["check"]["status"] == "live"
+    assert baseline["repositories"][0]["default_branch"]["ci"] is None
 
 
 @posix_only
@@ -9014,6 +9109,7 @@ def test_remote_checks_off_makes_no_call_and_reports_it(tmp_path, monkeypatch):
     assert document["repositories"][0]["remote"]["check"] == {
         "status": "off", "reason": "remote_checks_off",
     }
+    assert document["repositories"][0]["default_branch"]["ci"] is None
 
 
 @posix_only
@@ -9025,6 +9121,7 @@ def test_a_path_with_git_and_no_gh_reports_gh_missing(tmp_path, monkeypatch):
     document = github_collect(folder)
 
     assert lookup_of(document) == lookup("unavailable", "gh_missing")
+    assert document["repositories"][0]["default_branch"]["ci"] is None
 
 
 def merged_answer_with(node_change: dict[str, Any]) -> dict[str, Any]:
@@ -9140,6 +9237,7 @@ def test_a_valid_answer_is_live_with_the_same_checks_and_verdicts_as_lookup_off(
 
     assert len(fake.calls()) == 1
     assert lookup_of(document) == lookup("live", None)
+    assert document["repositories"][0]["default_branch"]["ci"] is None
     assert document["repositories"][0]["remote"]["check"] == off["repositories"][0]["remote"]["check"]
     [work] = all_clones(document)
     assert verdict_tuple(branch_of(work, "done")["verdict"]) == MERGED_SQUASH
@@ -9162,6 +9260,7 @@ def test_each_gh_failure_category_comes_from_its_trigger_and_leaves_the_git_ladd
 
     assert len(fake.calls()) == 1
     assert lookup_of(document) == lookup("unavailable", reason)
+    assert document["repositories"][0]["default_branch"]["ci"] is None
     assert document["repositories"][0]["remote"]["check"] == off["repositories"][0]["remote"]["check"]
     [work] = all_clones(document)
     assert verdict_tuple(branch_of(work, "done")["verdict"]) == MERGED_SQUASH
@@ -9187,7 +9286,311 @@ def test_each_gh_category_is_decided_by_the_answer_it_reads(replay, reason):
         err=replay.get("stderr", "").encode("utf-8"),
     )
 
-    assert checkouts._github_answer(outcome, MERGED_WORLD_BRANCHES) == (reason, {})
+    assert checkouts._github_answer(outcome, MERGED_WORLD_BRANCHES) == (reason, {}, None)
+
+
+CI_OID = "d" * 40
+CI_EXPECTED_PULLS = {
+    "done": (checkouts._PullRequest(7, "merged", "a" * 40, "trunk"),),
+    "trunk": (checkouts._PullRequest(7, "merged", "a" * 40, "trunk"),),
+}
+_DEFAULT_CI = object()
+
+
+def gh_outcome(replay: dict[str, Any]) -> checkouts._Outcome:
+    return checkouts._Outcome(
+        replay.get("code", 0),
+        out=gh_stdout_text(replay.get("stdout", "")).encode("utf-8"),
+        err=replay.get("stderr", "").encode("utf-8"),
+        timed_out=replay.get("timed_out", False),
+    )
+
+
+def ci_answer(state: Any = "SUCCESS", *, oid: Any = CI_OID) -> dict[str, Any]:
+    answer = github_answer(len(MERGED_WORLD_BRANCHES))
+    answer["data"]["repository"]["defaultBranchRef"] = {
+        "target": {"oid": oid, "statusCheckRollup": {"state": state}}
+    }
+    return answer
+
+
+def ci_answer_for_shape(
+    *,
+    default_branch: Any = _DEFAULT_CI,
+    errors: list[Any] | None = None,
+    typename: str = "Repository",
+    alias: Any = None,
+) -> dict[str, Any]:
+    answer = github_answer(len(MERGED_WORLD_BRANCHES))
+    repository = answer["data"]["repository"]
+    repository["__typename"] = typename
+    repository["defaultBranchRef"] = (
+        {"target": {"oid": CI_OID, "statusCheckRollup": {"state": "SUCCESS"}}}
+        if default_branch is _DEFAULT_CI
+        else default_branch
+    )
+    if alias is not None:
+        repository["b1"] = alias
+    if errors is not None:
+        answer["errors"] = errors
+    return answer
+
+
+def confined_error(path: Any | None = None) -> dict[str, Any]:
+    return {
+        "type": "FORBIDDEN",
+        "message": "Resource not accessible by personal access token",
+        "path": ["repository", "defaultBranchRef"] if path is None else path,
+    }
+
+
+def confined_errors(*extra: dict[str, Any]) -> list[dict[str, Any]]:
+    return [confined_error(), *extra]
+
+
+def ci_replay(
+    answer: dict[str, Any],
+    *,
+    code: int | None = 0,
+    stderr: str = "",
+    timed_out: bool = False,
+) -> dict[str, Any]:
+    return {"code": code, "stdout": answer, "stderr": stderr, "timed_out": timed_out}
+
+
+def ci_answer_with_default_branch(default_branch: Any) -> dict[str, Any]:
+    answer = github_answer(len(MERGED_WORLD_BRANCHES))
+    answer["data"]["repository"]["defaultBranchRef"] = default_branch
+    return answer
+
+
+CI_STATE_CASES = [
+    ("SUCCESS", ci_answer("SUCCESS"), checkouts._GitHubCi(CI_OID, "passed")),
+    ("PENDING", ci_answer("PENDING"), checkouts._GitHubCi(CI_OID, "pending")),
+    ("EXPECTED", ci_answer("EXPECTED"), checkouts._GitHubCi(CI_OID, "pending")),
+    ("FAILURE", ci_answer("FAILURE"), checkouts._GitHubCi(CI_OID, "failed")),
+    ("ERROR", ci_answer("ERROR"), checkouts._GitHubCi(CI_OID, "failed")),
+    (
+        "null-rollup",
+        ci_answer_with_default_branch(
+            {"target": {"oid": CI_OID, "statusCheckRollup": None}}
+        ),
+        checkouts._GitHubCi(CI_OID, None),
+    ),
+    (
+        "missing-defaultBranchRef",
+        github_answer(len(MERGED_WORLD_BRANCHES)),
+        checkouts._GitHubCi(None, None),
+    ),
+    ("NEUTRAL", ci_answer("NEUTRAL"), checkouts._GitHubCi(CI_OID, None)),
+    ("lowercase-success", ci_answer("success"), checkouts._GitHubCi(CI_OID, None)),
+    (
+        "non-string-state",
+        ci_answer_with_default_branch(
+            {"target": {"oid": CI_OID, "statusCheckRollup": {"state": 5}}}
+        ),
+        checkouts._GitHubCi(CI_OID, None),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [(case[1], case[2]) for case in CI_STATE_CASES],
+    ids=[case[0] for case in CI_STATE_CASES],
+)
+def test_the_answer_reader_maps_each_head_rollup_state(answer, expected):
+    assert checkouts._github_answer(
+        gh_outcome({"code": 0, "stdout": answer}), MERGED_WORLD_BRANCHES
+    ) == (None, CI_EXPECTED_PULLS, expected)
+
+
+CI_ANSWER_CASES = [
+    (
+        "confined-error",
+        ci_replay(
+            ci_answer_for_shape(default_branch=None, errors=confined_errors()),
+            code=1,
+            stderr="gh: Resource not accessible by personal access token",
+        ),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "confined-error-with-rollup",
+        ci_replay(ci_answer_for_shape(errors=confined_errors()), code=1),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "confined-error-deeper-path",
+        ci_replay(
+            ci_answer_for_shape(
+                errors=[
+                    confined_error(
+                        ["repository", "defaultBranchRef", "target", "statusCheckRollup"]
+                    )
+                ]
+            ),
+            code=1,
+        ),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "confined-error-ignores-auth-stderr",
+        ci_replay(
+            ci_answer_for_shape(errors=confined_errors()),
+            code=1,
+            stderr="HTTP 401: Bad credentials",
+        ),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "confined-exit-2",
+        ci_replay(ci_answer_for_shape(errors=confined_errors()), code=2),
+        "failed",
+        None,
+    ),
+    (
+        "confined-exit-4",
+        ci_replay(ci_answer_for_shape(errors=confined_errors()), code=4),
+        "not_authenticated",
+        None,
+    ),
+    (
+        "confined-timeout",
+        ci_replay(
+            ci_answer_for_shape(errors=confined_errors()), code=None, timed_out=True
+        ),
+        "timed_out",
+        None,
+    ),
+    (
+        "confined-added-outside-error",
+        ci_replay(
+            ci_answer_for_shape(
+                errors=confined_errors(confined_error(["repository", "pullRequests"]))
+            ),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "confined-pathless-error",
+        ci_replay(
+            ci_answer_for_shape(
+                errors=confined_errors({"type": "FORBIDDEN", "message": "no path"})
+            ),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "confined-non-list-path",
+        ci_replay(
+            ci_answer_for_shape(
+                errors=confined_errors(
+                    {"type": "FORBIDDEN", "path": "repository.defaultBranchRef"}
+                )
+            ),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "confined-wrong-typename",
+        ci_replay(
+            ci_answer_for_shape(typename="Organization", errors=confined_errors()),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "confined-invalid-alias",
+        ci_replay(
+            ci_answer_for_shape(
+                alias={"nodes": "not a list"}, errors=confined_errors()
+            ),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "exit0-null-default-branch-ref",
+        ci_replay(ci_answer_for_shape(default_branch=None)),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "exit0-target-without-oid",
+        ci_replay(
+            ci_answer_for_shape(
+                default_branch={"target": {"statusCheckRollup": {"state": "SUCCESS"}}}
+            )
+        ),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+    (
+        "exit0-rollup-wrong-type",
+        ci_replay(
+            ci_answer_for_shape(
+                default_branch={
+                    "target": {"oid": CI_OID, "statusCheckRollup": "SUCCESS"}
+                }
+            )
+        ),
+        None,
+        checkouts._GitHubCi(CI_OID, None),
+    ),
+    (
+        "exit0-state-wrong-type",
+        ci_replay(
+            ci_answer_for_shape(
+                default_branch={
+                    "target": {
+                        "oid": CI_OID,
+                        "statusCheckRollup": {"state": ["SUCCESS"]},
+                    }
+                }
+            )
+        ),
+        None,
+        checkouts._GitHubCi(CI_OID, None),
+    ),
+    (
+        "exit0-errors-beside-success",
+        ci_replay(
+            ci_answer_for_shape(errors=[{"type": "FORBIDDEN", "message": "partial"}])
+        ),
+        None,
+        checkouts._GitHubCi(None, None),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("replay", "reason", "ci"),
+    [(case[1], case[2], case[3]) for case in CI_ANSWER_CASES],
+    ids=[case[0] for case in CI_ANSWER_CASES],
+)
+def test_each_ci_answer_shape_keeps_or_drops_pull_requests_as_decided(
+    replay, reason, ci
+):
+    actual_reason, pulls, actual_ci = checkouts._github_answer(
+        gh_outcome(replay), MERGED_WORLD_BRANCHES
+    )
+
+    assert actual_reason == reason
+    assert pulls == (CI_EXPECTED_PULLS if reason is None else {})
+    assert actual_ci == ci
 
 
 @posix_only
@@ -9203,6 +9606,7 @@ def test_a_gh_that_outlasts_the_call_cap_times_out_while_the_remote_check_stays_
 
     assert elapsed < 15
     assert lookup_of(document) == lookup("unavailable", "timed_out")
+    assert document["repositories"][0]["default_branch"]["ci"] is None
     assert document["repositories"][0]["remote"]["check"] == {"status": "live", "reason": None}
     [work] = all_clones(document)
     assert verdict_tuple(branch_of(work, "done")["verdict"]) == MERGED_SQUASH
@@ -9386,6 +9790,7 @@ def test_a_gh_call_is_cut_at_the_collection_deadline_before_its_call_cap(tmp_pat
     elapsed = time.monotonic() - started
 
     assert lookup_of(document) == lookup("unavailable", "timed_out")
+    assert document["repositories"][0]["default_branch"]["ci"] is None
     assert elapsed < 12
 
 
@@ -9429,6 +9834,20 @@ def pr_answer(names: list[str], pulls: dict[str, list[dict[str, Any]]]) -> dict[
     for index, name in enumerate(names):
         repository[f"b{index}"] = {"nodes": [dict(node) for node in pulls.get(name, [])]}
     return {"data": {"repository": repository}}
+
+
+def rollup_answer(
+    names: list[str],
+    pulls: dict[str, list[dict[str, Any]]],
+    head: str,
+    state: str = "SUCCESS",
+) -> dict[str, Any]:
+    """``pr_answer`` with the CI selection at ``head`` reporting ``state``."""
+    answer = pr_answer(names, pulls)
+    answer["data"]["repository"]["defaultBranchRef"] = {
+        "target": {"oid": head, "statusCheckRollup": {"state": state}}
+    }
+    return answer
 
 
 def verdict_facts(branch_or_worktree: dict[str, Any]):
@@ -9524,6 +9943,19 @@ def landed_world(tmp_path: Path):
     return folder, remote, work
 
 
+def landed_ci_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A landed world where ``done`` has its merged pull request at its tip and the
+    fake ``gh`` answers validly for every local branch, with a CI part at the head."""
+    folder, remote, work = landed_world(tmp_path)
+    head = rev(remote, "refs/heads/trunk")
+    names = local_names(work)
+    answer = rollup_answer(
+        names, {"done": [pr_node(4, "merged", rev(work, "done"))]}, head
+    )
+    fake = install_fake_gh(tmp_path, monkeypatch, stdout=answer)
+    return folder, remote, work, head, names, answer, fake
+
+
 @posix_only
 def test_a_merged_pull_request_whose_head_is_the_tip_proves_the_branch_merged_uncached(
     tmp_path, monkeypatch, isolated_git
@@ -9576,6 +10008,139 @@ def test_a_merged_pull_request_whose_head_is_the_tip_proves_the_branch_merged_un
         (b["verdict"] or {"pull_request": None})["pull_request"] is None
         for b in plain_item["branches"]
     )
+
+
+@posix_only
+def test_a_live_gh_answer_with_another_oid_keeps_verdicts_and_drops_ci(
+    tmp_path, monkeypatch
+):
+    folder, _remote, work, head, names, answer, fake = landed_ci_world(
+        tmp_path, monkeypatch
+    )
+
+    control = github_collect(folder)
+    fake.replay(
+        stdout=rollup_answer(
+            names, {"done": [pr_node(4, "merged", rev(work, "done"))]}, "1" * 40
+        )
+    )
+    document = github_collect(folder)
+
+    [control_group] = control["repositories"]
+    [group] = document["repositories"]
+    assert control_group["default_branch"] == {
+        "name": "trunk", "sha": head, "ci": "passed"
+    }
+    assert group["default_branch"] == {"name": "trunk", "sha": head, "ci": None}
+    assert group["remote"]["check"] == {"status": "live", "reason": None}
+    assert group["pr_lookup"] == lookup("live", None)
+    control_item = find_clone(control, work)
+    item = find_clone(document, work)
+    assert listed(branch_of(control_item, "done")) == [(4, "merged", True)]
+    assert verdict_facts(branch_of(control_item, "done")) == pr_verdict(4)
+    assert listed(branch_of(item, "done")) == [(4, "merged", True)]
+    assert verdict_facts(branch_of(item, "done")) == pr_verdict(4)
+
+
+@posix_only
+@pytest.mark.parametrize("kind", ["dead-selection", "dead-selection-with-rollup"])
+def test_a_confined_ci_error_keeps_pull_requests_and_verdicts(tmp_path, monkeypatch, kind):
+    folder, _remote, work, head, names, answer, fake = landed_ci_world(
+        tmp_path, monkeypatch
+    )
+    control = github_collect(folder)
+    altered = json.loads(json.dumps(answer))
+    if kind == "dead-selection":
+        altered["data"]["repository"]["defaultBranchRef"] = None
+    altered["errors"] = [{
+        "type": "FORBIDDEN",
+        "message": "Resource not accessible by personal access token",
+        "path": ["repository", "defaultBranchRef"],
+    }]
+    fake.replay(
+        code=1,
+        stdout=altered,
+        stderr="gh: Resource not accessible by personal access token",
+    )
+
+    document = github_collect(folder)
+
+    assert control["repositories"][0]["default_branch"]["ci"] == "passed"
+    [group] = document["repositories"]
+    assert group["default_branch"] == {"name": "trunk", "sha": head, "ci": None}
+    assert group["remote"]["check"] == {"status": "live", "reason": None}
+    assert group["pr_lookup"] == lookup("live", None)
+    control_item = find_clone(control, work)
+    item = find_clone(document, work)
+    assert listed(branch_of(control_item, "done")) == [(4, "merged", True)]
+    assert verdict_facts(branch_of(control_item, "done")) == pr_verdict(4)
+    assert listed(branch_of(item, "done")) == [(4, "merged", True)]
+    assert verdict_facts(branch_of(item, "done")) == pr_verdict(4)
+    for name in names:
+        assert branch_of(item, name)["pull_requests"] == branch_of(
+            control_item, name
+        )["pull_requests"]
+        assert branch_of(item, name)["verdict"] == branch_of(control_item, name)["verdict"]
+
+
+@posix_only
+def test_success_and_failure_collections_differ_only_in_ci_and_scan_metadata(
+    tmp_path, monkeypatch
+):
+    folder = merged_world(tmp_path)
+    head = rev(tmp_path / "served" / "remote.git", "refs/heads/trunk")
+    fake = install_fake_gh(
+        tmp_path, monkeypatch,
+        stdout=rollup_answer(list(MERGED_WORLD_BRANCHES), {}, head, "SUCCESS"),
+    )
+
+    passing = github_collect(folder)
+    fake.replay(
+        stdout=rollup_answer(list(MERGED_WORLD_BRANCHES), {}, head, "FAILURE")
+    )
+    failing = github_collect(folder)
+
+    assert passing["repositories"][0]["default_branch"] == {
+        "name": "trunk", "sha": head, "ci": "passed"
+    }
+    assert failing["repositories"][0]["default_branch"] == {
+        "name": "trunk", "sha": head, "ci": "failed"
+    }
+    cleaned = []
+    for document in (passing, failing):
+        copy = doc_copy(document)
+        copy.pop("checkouts_digest")
+        copy.pop("observed_at")
+        for group in copy["repositories"]:
+            if group["default_branch"] is not None:
+                group["default_branch"]["ci"] = None
+        cleaned.append(copy)
+    assert cleaned[0] == cleaned[1]
+
+
+@posix_only
+def test_a_remote_with_no_head_commit_leaves_ci_null(tmp_path, monkeypatch):
+    served = tmp_path / "served"
+    served.mkdir()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    empty = served / "empty.git"
+    git(served, "init", "-q", "--bare", "-b", "trunk", str(empty))
+    work = clone(empty, folder / "work")
+    commit_file(work, "file.txt", "one\n")
+    point_origin_at(work, empty, GITHUB_URL)
+    install_fake_gh(
+        tmp_path, monkeypatch,
+        stdout=rollup_answer(local_names(work), {}, CI_OID, "SUCCESS"),
+    )
+
+    document = github_collect(folder)
+
+    [group] = document["repositories"]
+    assert group["remote"]["check"] == {"status": "live", "reason": None}
+    assert group["pr_lookup"] == lookup("live", None)
+    assert group["default_branch"]["sha"] is None
+    assert group["default_branch"]["ci"] is None
 
 
 @posix_only
@@ -11332,7 +11897,7 @@ def test_an_offline_collection_answers_from_the_saved_checks_as_the_networked_ru
         "checked_at": utc_text(world.saved["heads"]["at"]),
     }
     assert TIMESTAMP.fullmatch(group["remote"]["check"]["checked_at"])
-    assert group["default_branch"] == {"name": "trunk", "sha": world.head}
+    assert group["default_branch"] == {"name": "trunk", "sha": world.head, "ci": None}
     assert group["default_branch"] == live_group["default_branch"]
     assert group["pr_lookup"] == {
         "status": "recorded",
@@ -11402,7 +11967,7 @@ def test_a_networked_collection_whose_remote_moved_away_reports_the_saved_check(
         "reason": "not_found",
         "checked_at": utc_text(world.saved["heads"]["at"]),
     }
-    assert group["default_branch"] == {"name": "trunk", "sha": world.head}
+    assert group["default_branch"] == {"name": "trunk", "sha": world.head, "ci": None}
     # The pull-request lookup was live in the same run.
     assert group["pr_lookup"] == {"status": "live", "reason": None, "checked_at": None}
     for path in (world.work, world.second):
@@ -11443,12 +12008,100 @@ def test_a_failed_pull_request_lookup_is_answered_from_the_saved_facts(
         "checked_at": utc_text(world.saved["pull_requests"]["at"]),
     }
     assert group["remote"]["check"] == {"status": "live", "reason": None}
+    assert group["default_branch"]["ci"] is None
     work = find_clone(document, world.work)
     assert verdict_facts(branch_of(work, "done")) == pr_verdict(7)
     assert find_clone(document, world.work) == find_clone(world.live, world.work)
     assert saved_file(world.cache)["remote_checks"][GITHUB_KEY]["pull_requests"] == (
         world.saved["pull_requests"]
     )
+
+
+def cache_without_times(document: dict[str, Any]) -> dict[str, Any]:
+    """A cache file without the Unix time of any remote-check record or verdict."""
+    cleaned = doc_copy(document)
+    for entry in cleaned["verdicts"].values():
+        entry["at"] = None
+    for record in cleaned["remote_checks"].values():
+        for value in record.values():
+            if isinstance(value, dict) and "at" in value:
+                value["at"] = None
+    return cleaned
+
+
+@posix_only
+def test_a_live_gh_answer_cannot_colour_a_recorded_remote_check(
+    tmp_path, monkeypatch, isolated_git
+):
+    world = SavedWorld(tmp_path, monkeypatch, isolated_git)
+    world.fake.replay(
+        stdout=rollup_answer(
+            world.names,
+            {"done": [pr_node(7, "merged", rev(world.work, "done"))]},
+            world.head,
+        )
+    )
+    remove_tree(world.remote)
+
+    document = github_collect(world.folder)
+
+    [group] = document["repositories"]
+    assert group["remote"]["check"]["status"] == "recorded"
+    assert group["pr_lookup"] == lookup("live", None)
+    assert group["default_branch"] == {
+        "name": world.saved["heads"]["default"], "sha": world.head, "ci": None
+    }
+
+
+@posix_only
+def test_a_live_gh_answer_cannot_colour_a_failed_remote_check(tmp_path, monkeypatch):
+    folder, remote, first, second = two_clone_world(tmp_path)
+    head = rev(remote, "refs/heads/trunk")
+    install_fake_gh(
+        tmp_path, monkeypatch,
+        stdout=rollup_answer(local_names(first, second), {}, head),
+    )
+    remove_tree(remote)
+
+    document = github_collect(folder)
+
+    [group] = document["repositories"]
+    assert group["remote"]["check"]["status"] == "failed"
+    assert group["pr_lookup"] == lookup("live", None)
+    assert group["default_branch"]["sha"] is None
+    assert group["default_branch"]["ci"] is None
+
+
+@posix_only
+def test_ci_state_is_not_saved_in_the_cache_and_a_failed_lookup_reads_none(
+    tmp_path, monkeypatch, isolated_git
+):
+    world = SavedWorld(tmp_path, monkeypatch, isolated_git)
+    earlier = saved_file(world.cache)
+    world.fake.replay(
+        stdout=rollup_answer(
+            world.names,
+            {"done": [pr_node(7, "merged", rev(world.work, "done"))]},
+            world.head,
+        )
+    )
+
+    passed_document = github_collect(world.folder)
+
+    [group] = passed_document["repositories"]
+    assert group["default_branch"] == {
+        "name": "trunk", "sha": world.head, "ci": "passed"
+    }
+    later = saved_file(world.cache)
+    assert cache_without_times(later) == cache_without_times(earlier)
+
+    world.fake.replay(code=4)
+    failed_document = github_collect(world.folder)
+
+    [failed_group] = failed_document["repositories"]
+    assert failed_group["pr_lookup"]["status"] == "recorded"
+    assert failed_group["remote"]["check"] == {"status": "live", "reason": None}
+    assert failed_group["default_branch"]["ci"] is None
 
 
 @posix_only
@@ -11542,7 +12195,7 @@ def test_the_saved_check_of_an_empty_remote_leaves_no_default_and_every_branch_a
 
     [group] = document["repositories"]
     assert group["remote"]["check"]["status"] == "recorded"
-    assert group["default_branch"] == {"name": None, "sha": None}
+    assert group["default_branch"] == {"name": None, "sha": None, "ci": None}
     item = find_clone(document, work)
     assert item["local_default"] is None
     assert item["cached_vs_remote"]["relation"] == "absent"
@@ -11570,7 +12223,7 @@ def test_with_no_saved_check_an_offline_collection_reports_the_cached_state(
     [group] = document["repositories"]
     assert group["remote"]["check"] == {"status": "off", "reason": "remote_checks_off"}
     assert group["pr_lookup"] == {"status": "off", "reason": "remote_checks_off", "checked_at": None}
-    assert group["default_branch"] == {"name": "trunk", "sha": None}
+    assert group["default_branch"] == {"name": "trunk", "sha": None, "ci": None}
     item = find_clone(document, work)
     assert {comparison["basis"] for comparison in comparisons_of(item)} == {"cached"}
     assert item["verdict_base"]["basis"] == "cached"
@@ -11724,7 +12377,7 @@ def test_a_networked_run_that_decides_no_verdict_moves_the_head_an_offline_run_r
     document = collect([folder], github_lookup=True)
 
     group = group_with_key(document, GITHUB_KEY)
-    assert group["default_branch"] == {"name": "trunk", "sha": pushed}
+    assert group["default_branch"] == {"name": "trunk", "sha": pushed, "ci": None}
     checked_at = group["remote"]["check"]["checked_at"]
     assert checked_at == utc_text(after["remote_checks"][GITHUB_KEY]["heads"]["at"])
     assert checked_at > first_time
@@ -12137,7 +12790,7 @@ def test_a_trunk_pushed_after_the_saved_check_moves_the_default_and_base_but_not
     a_item, b_item = find_clone(document, world.a), find_clone(document, world.b)
     # The group's default is the saved check's, and the clone's own tracking ref
     # is compared with it truthfully.
-    assert group["default_branch"] == {"name": "trunk", "sha": world.trunk}
+    assert group["default_branch"] == {"name": "trunk", "sha": world.trunk, "ci": None}
     assert a_item["cached_vs_remote"] == vs("recorded", "ahead", 1, 0)
     assert a_item["local_default"]["vs_remote"] == vs("cached", "equal")
     assert branch_of(a_item, "trunk")["vs_remote"] == vs("cached", "equal")

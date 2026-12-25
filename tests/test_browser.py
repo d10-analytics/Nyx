@@ -21,10 +21,16 @@ from test_checkouts import (
     clone,
     commit_file,
     git,
+    install_fake_gh,
     isolate_git,
+    local_names,
     make_remote,
+    point_origin_at,
+    posix_only,
     redigest,
     refresh_merge_facts,
+    rev,
+    rollup_answer,
 )
 from test_server import embedded_put, raw_catalog, reported_contract_cases
 
@@ -6233,7 +6239,7 @@ def checkouts_document_mutations():
     mutation rather than a digest that mutation invalidated.
     """
     def previous_schema(document):
-        document["schema_version"] = 12
+        document["schema_version"] = 13
 
     def extra_top_level_key(document):
         document["unexpected"] = 1
@@ -15502,6 +15508,171 @@ def test_board_marks_clean_synced_projects_and_follows_each_scan(
     page.get_by_label("Hide empty rows and columns", exact=True).uncheck()
     playwright.expect(page.locator(".no-eligible-stages")).to_be_visible()
     expect_headings(marked)
+
+
+@posix_only
+def test_board_colours_the_clean_marker_from_its_repositories_ci_state(
+    open_page, tmp_path, monkeypatch
+):
+    """The marker's colour and words combine the CI state of the project's repositories."""
+    home = tmp_path / "home"
+    home.mkdir()
+    isolate_git(monkeypatch, home)
+    (home / ".nyx").mkdir(mode=0o700)
+    folder_a = tmp_path / "checkouts-a"
+    folder_b = tmp_path / "checkouts-b"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    served = tmp_path / "served"
+    served.mkdir()
+    first_remote = make_remote(served, "first.git")
+    second_remote = served / "second.git"
+    git(served, "clone", "-q", "--bare", str(first_remote), str(second_remote))
+    first = clone(first_remote.as_uri(), folder_a / "Fictional")
+    second = clone(second_remote.as_uri(), folder_b / "Fictional")
+    head = rev(first_remote, "refs/heads/trunk")
+    assert rev(second_remote, "refs/heads/trunk") == head
+    point_origin_at(first, first_remote, "https://github.com/acme/first.git")
+    point_origin_at(second, second_remote, "https://github.com/acme/second.git")
+    names = local_names(first, second)
+    install_fake_gh(
+        tmp_path, monkeypatch, stdout=rollup_answer(names, {}, head, "SUCCESS")
+    )
+    spec_root = tmp_path / "specification-root"
+    _package_spec(spec_root, "Drafts", "first", STEP_ONE, [], project="Fictional")
+
+    def collect():
+        return json.loads(collect_checkouts(
+            [str(folder_a), str(folder_b)],
+            deadline_ns=time.monotonic_ns() + 60_000_000_000,
+            remote_checks=True,
+            github_lookup=True,
+            package_scan=PackageScan(spec_root, ()),
+            configuration_revision=CHECKOUTS_REVISION,
+        ))
+
+    baseline = collect()
+    grouped = sorted(baseline["repositories"], key=lambda group: group["remote"]["key"])
+    assert [group["remote"]["key"] for group in grouped] == [
+        "github.com/acme/first", "github.com/acme/second",
+    ]
+    assert [group["default_branch"] for group in grouped] == [
+        {"name": "trunk", "sha": head, "ci": "passed"},
+        {"name": "trunk", "sha": head, "ci": "passed"},
+    ]
+
+    def variant(first_state, second_state, *, dirty=False):
+        def mutate(document):
+            groups = sorted(
+                document["repositories"], key=lambda group: group["remote"]["key"]
+            )
+            for group, state in zip(groups, (first_state, second_state)):
+                group["default_branch"]["ci"] = state
+            if dirty:
+                groups[0]["clones"][0]["stash_count"] = 1
+        return checkout_variant(baseline, mutate)
+
+    catalog = json.loads(scan_catalog(
+        spec_root, completed_stage_names=[], configuration_revision=CHECKOUTS_REVISION,
+    ))
+    client = StaticClient(catalog)
+    double = BrowserCheckouts(baseline)
+    page = open_page(
+        client,
+        settings=BrowserSettings(revision=CHECKOUTS_REVISION),
+        checkouts=double,
+        fake_clock=True,
+    )
+    headings = page.locator(".column-head")
+    marker = page.locator(".column-head .clean-marker")
+    theme = page.get_by_label("Theme", exact=True)
+    theme.select_option("system")
+    page.emulate_media(color_scheme="dark")
+    playwright.expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    heading = page.query_selector(".column-head")
+
+    def assert_heading_kept():
+        assert heading.evaluate(
+            "node => node.isConnected && node === document.querySelector('.column-head')")
+
+    def serve(document):
+        double.serve(checkouts_envelope(document))
+        fire_checkouts_poll(page)
+        settle_frames(page)
+
+    def expect_marker(document, state):
+        label = "Repository clean and synced as of " + checkouts_local_time(
+            document["observed_at"], seconds=False)
+        if state is not None:
+            label += f"; CI {state}"
+        playwright.expect(marker).to_have_count(1)
+        playwright.expect(marker).to_have_attribute("title", label)
+        playwright.expect(marker).to_have_attribute("aria-label", label)
+        playwright.expect(page.get_by_role("img", name=label, exact=True)).to_have_count(1)
+        colour = marker.evaluate("node => getComputedStyle(node).color")
+        if state is None:
+            expected = page.locator(".column-head").evaluate(
+                "node => getComputedStyle(node).color")
+        else:
+            token = {
+                "passed": "--state-done",
+                "pending": "--state-waiting",
+                "failed": "--state-failed",
+            }[state]
+            expected = baseline_token_color(page, token)
+        assert colour == expected, (state, colour, expected)
+
+    expect_marker(baseline, "passed")
+    playwright.expect(headings).to_have_text(["Fictional ✦"])
+
+    cases = [
+        ("failed-pending", "failed", "pending", "failed"),
+        ("pending-failed", "pending", "failed", "failed"),
+        ("failed-passed", "failed", "passed", "failed"),
+        ("passed-failed", "passed", "failed", "failed"),
+        ("failed-unknown", "failed", None, "failed"),
+        ("unknown-failed", None, "failed", "failed"),
+        ("pending-passed", "pending", "passed", "pending"),
+        ("passed-pending", "passed", "pending", "pending"),
+        ("pending-unknown", "pending", None, "pending"),
+        ("unknown-pending", None, "pending", "pending"),
+        ("passed-passed", "passed", "passed", "passed"),
+        ("passed-unknown", "passed", None, None),
+        ("unknown-passed", None, "passed", None),
+        ("unknown-unknown", None, None, None),
+    ]
+    for _name, first_state, second_state, expected in cases:
+        document = variant(first_state, second_state)
+        serve(document)
+        assert_heading_kept()
+        for scheme in ("dark", "light"):
+            page.emulate_media(color_scheme=scheme)
+            playwright.expect(page.locator("html")).to_have_attribute(
+                "data-theme", scheme)
+            expect_marker(document, expected)
+        playwright.expect(headings).to_have_text(["Fictional ✦"])
+
+    # A dirty clone hides the marker whatever its state; cleaning it brings it back.
+    for state in ("passed", "failed", None):
+        document = variant(state, state, dirty=True)
+        serve(document)
+        assert_heading_kept()
+        playwright.expect(headings).to_have_text(["Fictional"])
+        assert page.locator(".clean-marker").count() == 0
+
+    failed = variant("failed", "failed")
+    serve(failed)
+    assert_heading_kept()
+    expect_marker(failed, "failed")
+    page.locator(".card").first.click()
+    playwright.expect(page.locator("#work-item-panel")).to_be_visible()
+    assert "CI" not in page.locator("#work-item-panel-body").inner_text()
+    show_checkouts_view(page)
+    settle_frames(page)
+    checkouts_text = page.locator("#checkouts").inner_text()
+    assert "CI" not in checkouts_text
+    assert "✦" not in checkouts_text
+    assert page.locator(".clean-marker").count() == 1
 
 
 # ---------------------------------------------------------------------------
