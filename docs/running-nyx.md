@@ -518,16 +518,18 @@ commit no local branch holds takes no `pull_request` rung. The rung is never
 remembered in the cache file.
 
 The `--json` document gives each remote a `default_branch` of `name`, `sha` and
-`ci`: the remote default branch's name and head commit from the live check, else
-the saved check, or `null` when neither names one. `ci` is the GitHub check state
-of that head from the same request: `passed`, `pending` or `failed`, or `null`
-whenever no state is known from this scan. It is `null` when there are no checks,
-the token cannot read them, the GitHub lookup is off or failed, the remote is not
-GitHub's, remote checks are off, the remote check failed or was answered from a
-saved check, the pull request lookup was answered from saved facts, or the commit
-the checks describe is not the head this scan's live `ls-remote` reported (for
-example a push between the two calls). The check state is never saved in the
-cache file.
+`ci`: `name` and `sha` are the default branch name and head commit the live check
+named when it answered, else what the saved check named, each `null` when that
+check named none. With no check, `name` is the name every clone of the remote
+agrees on, or `null` when they do not agree, and `sha` is `null`. `ci` is the
+GitHub check state of that head from the same request: `passed`, `pending` or
+`failed`, or `null` whenever no state is known from this scan. It is `null` when
+there are no checks, the token cannot read them, the GitHub lookup is off or
+failed, the remote is not GitHub's, remote checks are off, the remote check
+failed or was answered from a saved check, the pull request lookup was answered
+from saved facts, or the commit the checks describe is not the head this scan's
+live `ls-remote` reported (for example a push between the two calls). The check
+state is never saved in the cache file.
 
 Recorded values are the last successful remote check and pull-request lookup of
 each remote, kept in the cache file and used when a run is offline or a check
