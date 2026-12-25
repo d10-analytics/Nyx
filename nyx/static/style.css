@@ -707,6 +707,9 @@ button { cursor: pointer; background: var(--surface); color: var(--heading); fon
   font-size: 1.05rem;
   color: var(--heading);
 }
+.clean-marker.ci-passed { color: var(--state-done); }
+.clean-marker.ci-pending { color: var(--state-waiting); }
+.clean-marker.ci-failed { color: var(--state-failed); }
 .dimension-incomplete {
   display: block;
   margin-top: .2rem;
