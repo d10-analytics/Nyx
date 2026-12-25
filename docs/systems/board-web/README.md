@@ -74,9 +74,18 @@ README is narrative only.
   about every three minutes while a board page is open.
 - Suffixes a column heading with `✦` when a repository of the project is found
   and every clone of it is clean and synced, with the scan's local time as the
-  marker's accessible name and hover text. A project's repository is each served
-  repository group holding a clone whose folder name equals the project name
-  exactly, and every clone of those groups counts. A clone passes when it is not
+  marker's accessible name and hover text. The marker is green, yellow or red
+  from the remote default head's GitHub checks (`passed`, `pending` or
+  `failed`), and its accessible name and hover text append `; CI passed`,
+  `; CI pending` or `; CI failed`; with no state they keep today's text and the
+  heading's own colour. Any failed repository makes it red, otherwise any
+  pending makes it yellow, including beside an unknown one, and it is green
+  only when every repository passed; one passed beside an unknown one stays
+  uncoloured. The CI state is known only from a live remote check and a live
+  lookup whose head commit matches the live answer. A project's repository is
+  each served repository group holding a clone whose folder name equals the
+  project name exactly, and every clone of those groups counts. A clone passes
+  when it is not
   bare, is free or assigned, has no linked worktree, index lock or stash, has no
   local branch but the default, and its local default branch has the name and
   commit a live remote check reported. No column is marked while the document

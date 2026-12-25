@@ -39,8 +39,12 @@ Search helps you find work by its title, project, or program—a named group of
 related specifications. Mark finished stages in **Settings** and use
 **Hide terminal rows** to focus on unfinished work. Uncheck it to reveal finished
 rows. A `✦` after a project's name means every clone of its repository, found by
-folder name, was clean and synced at the last checkout scan; a missing `✦` is
-not a verdict ([what it can mean](docs/running-nyx.md#read-and-refresh-the-board)).
+folder name, was clean and synced at the last checkout scan; it is green, yellow
+or red from the remote default head's GitHub checks. A missing `✦` is not a
+verdict, and the marker has no colour when there are no checks, the lookup is off
+or failed, a token cannot read checks, the remote is not GitHub's, or a push
+lands between the two calls of one scan
+([what it can mean](docs/running-nyx.md#read-and-refresh-the-board)).
 
 The **Repositories** view, chosen with the switch in the header, shows the git
 state of your configured checkout folders beside the board: a **Needs
