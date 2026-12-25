@@ -8914,6 +8914,9 @@ def test_one_gh_call_per_repository_carries_every_distinct_branch_name_in_a_body
     assert "repository(owner: $owner, name: $name)" in query
     assert "__typename" in query
     assert CI_SELECTION in query
+    assert (
+        f"repository(owner: $owner, name: $name) {{ __typename {CI_SELECTION}"
+    ) in query
     assert query.count("pullRequests(") == len(names)
     for index in range(len(names)):
         assert (
@@ -8997,6 +9000,9 @@ def test_a_repository_with_no_local_branch_still_makes_its_one_call(
     assert request["variables"] == {"owner": "acme", "name": "widget"}
     assert "__typename" in request["query"]
     assert CI_SELECTION in request["query"]
+    assert (
+        f"repository(owner: $owner, name: $name) {{ __typename {CI_SELECTION}"
+    ) in request["query"]
     assert "pullRequests" not in request["query"]
     assert lookup_of(document) == expected
 
@@ -9573,6 +9579,21 @@ CI_ANSWER_CASES = [
         None,
         checkouts._GitHubCi(None, None),
     ),
+    (
+        "confined-non-object-error",
+        ci_replay(
+            ci_answer_for_shape(errors=[*confined_errors(), "not-an-object"]),
+            code=1,
+        ),
+        "failed",
+        None,
+    ),
+    (
+        "exit0-empty-errors-beside-success",
+        ci_replay(ci_answer_for_shape(errors=[])),
+        None,
+        checkouts._GitHubCi(CI_OID, "passed"),
+    ),
 ]
 
 
@@ -10040,6 +10061,11 @@ def test_a_live_gh_answer_with_another_oid_keeps_verdicts_and_drops_ci(
     assert verdict_facts(branch_of(control_item, "done")) == pr_verdict(4)
     assert listed(branch_of(item, "done")) == [(4, "merged", True)]
     assert verdict_facts(branch_of(item, "done")) == pr_verdict(4)
+    for name in names:
+        assert branch_of(item, name)["pull_requests"] == branch_of(
+            control_item, name
+        )["pull_requests"]
+        assert branch_of(item, name)["verdict"] == branch_of(control_item, name)["verdict"]
 
 
 @posix_only
