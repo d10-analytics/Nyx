@@ -10,7 +10,11 @@ denial (so git applies the user's own transport policy and credentials), and it
 transfers no objects. When the active workspace has GitHub lookup on, the same
 phase also makes one ``gh api graphql`` request per GitHub repository, asking for
 the pull requests of its local branch names and of the branch names packages
-declare for it; it runs the user's own ``gh`` with the user's credentials, is
+declare for it, and for the default branch head's commit and check rollup state.
+A request whose only errors lie under that CI selection still keeps its pull
+requests without a CI state; the CI state is kept only when the answer names the
+commit this run's live ``ls-remote`` reported, and is never saved in the cache.
+It runs the user's own ``gh`` with the user's credentials, is
 never retried, and a missing or failing ``gh`` only marks that repository's
 lookup unavailable. A merged pull request into the verdict base, whose head branch
 is a local branch at a commit, proves that commit merged when the request's head
@@ -1409,7 +1413,7 @@ def _assemble_repositories(
                     "display": display,
                     "check": {"status": "off", "reason": "remote_checks_off"},
                 },
-                "default_branch": {"name": None, "sha": None},
+                "default_branch": {"name": None, "sha": None, "ci": None},
                 "pr_lookup": _pr_lookup_off(key, github_lookup, remote_checks),
                 "clones": [],
                 "package_branches": [],
@@ -1547,6 +1551,17 @@ _GITHUB_NODE_FIELDS = "number state headRefOid baseRefName isCrossRepository"
 _GITHUB_ALIAS_ARGUMENTS = (
     f"first: {PULL_REQUEST_LIST_CAP}, orderBy: {{field: CREATED_AT, direction: DESC}}"
 )
+_GITHUB_CI_SELECTION = (
+    "defaultBranchRef { target { ... on Commit { oid statusCheckRollup { state } } } }"
+)
+_GITHUB_CI_STATES = {
+    "SUCCESS": "passed",
+    "PENDING": "pending",
+    "EXPECTED": "pending",
+    "FAILURE": "failed",
+    "ERROR": "failed",
+}
+_GITHUB_CI_ERROR_EXIT = 1
 _RATE_LIMIT_PHRASES = ("rate limit",)
 _GITHUB_AUTH_PHRASES = ("http 401", "bad credentials", "gh auth login")
 
@@ -1566,9 +1581,10 @@ def _github_environment() -> dict[str, str]:
 def _github_request(owner: str, name: str, branches: Sequence[str]) -> bytes:
     """The ``{query, variables}`` body for one repository.
 
-    The selection always holds the scalar ``__typename``, so a repository with no
-    local branch still sends a valid query, and one alias ``bN`` per branch name
-    in ``branches`` (GraphQL aliases cannot hold ``/`` or ``-``)."""
+    The selection always holds the scalar ``__typename`` and the default branch
+    head's CI selection, so a repository with no local branch still sends a valid
+    query, and one alias ``bN`` per branch name in ``branches`` (GraphQL aliases
+    cannot hold ``/`` or ``-``)."""
     declarations = "".join(f", $h{index}: String!" for index in range(len(branches)))
     aliases = "".join(
         f" b{index}: pullRequests(headRefName: $h{index}, {_GITHUB_ALIAS_ARGUMENTS})"
@@ -1577,7 +1593,8 @@ def _github_request(owner: str, name: str, branches: Sequence[str]) -> bytes:
     )
     query = (
         f"query($owner: String!, $name: String!{declarations}) "
-        f"{{ repository(owner: $owner, name: $name) {{ __typename{aliases} }} }}"
+        f"{{ repository(owner: $owner, name: $name) {{ __typename "
+        f"{_GITHUB_CI_SELECTION}{aliases} }} }}"
     )
     variables: dict[str, str] = {"owner": owner, "name": name}
     variables.update({f"h{index}": branch for index, branch in enumerate(branches)})
@@ -1637,6 +1654,82 @@ def _pull_requests_of(nodes: Sequence[Any]) -> tuple[_PullRequest, ...]:
     return tuple(sorted(kept.values(), key=lambda item: item.number))
 
 
+@dataclass(frozen=True)
+class _GitHubCi:
+    """The default branch head commit and its check rollup state from one answer."""
+
+    oid: str | None
+    state: str | None
+
+
+def _non_empty_errors(document: Any) -> bool:
+    """Whether an answer carries a non-empty ``errors`` list."""
+    return (
+        isinstance(document, dict)
+        and isinstance(document.get("errors"), list)
+        and bool(document["errors"])
+    )
+
+
+def _github_pulls(
+    repository: Any, branches: Sequence[str]
+) -> dict[str, tuple[_PullRequest, ...]] | None:
+    """The pull requests of each branch name when every alias is valid, else ``None``."""
+    if not isinstance(repository, dict) or repository.get("__typename") != "Repository":
+        return None
+    pulls: dict[str, tuple[_PullRequest, ...]] = {}
+    for index, branch in enumerate(branches):
+        alias = repository.get(f"b{index}")
+        nodes = alias.get("nodes") if isinstance(alias, dict) else None
+        if not isinstance(nodes, list) or not all(_valid_pull_request(node) for node in nodes):
+            return None
+        pulls[branch] = _pull_requests_of(nodes)
+    return pulls
+
+
+def _github_ci(repository: Mapping[str, Any]) -> _GitHubCi:
+    """Read the CI selection without raising on any JSON shape: a missing or malformed
+    head commit names nothing, and only a mapped rollup state is kept."""
+    default_branch = repository.get("defaultBranchRef")
+    target = default_branch.get("target") if isinstance(default_branch, dict) else None
+    if not isinstance(target, dict):
+        return _GitHubCi(None, None)
+    oid = target.get("oid")
+    if type(oid) is not str or _OBJECT_ID.fullmatch(oid) is None:
+        return _GitHubCi(None, None)
+    rollup = target.get("statusCheckRollup")
+    state = rollup.get("state") if isinstance(rollup, dict) else None
+    return _GitHubCi(oid, _GITHUB_CI_STATES.get(state) if type(state) is str else None)
+
+
+def _confined_ci_pulls(
+    outcome: _Outcome, document: Any, branches: Sequence[str]
+) -> dict[str, tuple[_PullRequest, ...]] | None:
+    """The pull requests of an exit-1 answer whose only errors lie under the CI
+    selection, or ``None`` when the answer is not that shape. Stderr is not read."""
+    if outcome.timed_out or outcome.code != _GITHUB_CI_ERROR_EXIT:
+        return None
+    if not isinstance(document, dict):
+        return None
+    errors = document.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return None
+    for error in errors:
+        if not isinstance(error, dict):
+            return None
+        path = error.get("path")
+        if (
+            not isinstance(path, list)
+            or len(path) < 2
+            or path[0] != "repository"
+            or path[1] != "defaultBranchRef"
+        ):
+            return None
+    data = document.get("data")
+    repository = data.get("repository") if isinstance(data, dict) else None
+    return _github_pulls(repository, branches)
+
+
 def _github_document(data: bytes) -> Any:
     """Decode a ``gh`` answer; ``None`` when it is oversized or not JSON."""
     if len(data) > GITHUB_OUTPUT_CAP:
@@ -1679,35 +1772,34 @@ def _github_failure(outcome: _Outcome, document: Any) -> str:
 
 def _github_answer(
     outcome: _Outcome, branches: Sequence[str]
-) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]]]:
-    """The failure category of a ``gh`` call, or ``None`` and the pull requests of
-    each of ``branches`` when it answered validly for every alias."""
+) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]], _GitHubCi | None]:
+    """The failure category of a ``gh`` call, or ``None``, the pull requests of
+    each of ``branches`` and the head's CI reading when it answered validly."""
     document = _github_document(outcome.out) if not outcome.timed_out else None
     if outcome.code != 0:
-        return _github_failure(outcome, document), {}
+        pulls = _confined_ci_pulls(outcome, document, branches)
+        if pulls is not None:
+            return None, pulls, _GitHubCi(None, None)
+        return _github_failure(outcome, document), {}, None
     data = document.get("data") if isinstance(document, dict) else None
     if isinstance(data, dict) and data.get("repository", {}) is None:
-        return "not_found", {}
+        return "not_found", {}, None
     repository = data.get("repository") if isinstance(data, dict) else None
-    if not isinstance(repository, dict) or repository.get("__typename") != "Repository":
-        return "failed", {}
-    pulls: dict[str, tuple[_PullRequest, ...]] = {}
-    for index, branch in enumerate(branches):
-        alias = repository.get(f"b{index}")
-        nodes = alias.get("nodes") if isinstance(alias, dict) else None
-        if not isinstance(nodes, list) or not all(_valid_pull_request(node) for node in nodes):
-            return "failed", {}
-        pulls[branch] = _pull_requests_of(nodes)
-    return None, pulls
+    pulls = _github_pulls(repository, branches)
+    if pulls is None:
+        return "failed", {}, None
+    if _non_empty_errors(document):
+        return None, pulls, _GitHubCi(None, None)
+    return None, pulls, _github_ci(repository)
 
 
 def _query_github(
     runner: _GitRunner, executable: str, key: str, branches: Sequence[str]
-) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]], int]:
-    """The group's one ``gh api graphql`` call: ``None`` and the pull requests of
-    each branch name when GitHub answered, else the failure category and nothing;
-    last, the Unix second taken just before the call started.
-    The request file lives in a directory removed on return."""
+) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]], _GitHubCi | None, int]:
+    """The group's one ``gh api graphql`` call: ``None``, the pull requests of
+    each branch name and the head's CI reading when GitHub answered, else the
+    failure category and nothing; last, the Unix second taken just before the
+    call started. The request file lives in a directory removed on return."""
     identity = github_identity(key)
     assert identity is not None
     host, owner, name = identity
@@ -1720,8 +1812,8 @@ def _query_github(
             [executable, "api", "graphql", "--hostname", host, "--input", request],
             _github_environment(),
         )
-    reason, listed = _github_answer(outcome, branches)
-    return reason, listed, at
+    reason, listed, ci = _github_answer(outcome, branches)
+    return reason, listed, ci, at
 
 
 def _present_objects(
@@ -2215,7 +2307,9 @@ def _check_remotes(
     requests per head branch name for each remote key whose lookup answered or
     whose saved listing applies, and the records of this run's successful
     checks: per remote key, ``heads`` and ``pull_requests`` for the calls that
-    answered. ``saved`` holds the cache file's records per remote key.
+    answered. ``saved`` holds the cache file's records per remote key. Each
+    remote group's ``default_branch.ci`` is set on this thread from a live lookup
+    reading that names this run's live head, and is null otherwise.
 
     ``package_names`` holds, per remote key, the branch names that packages declare
     for the group. For each such group the last result carries the facts the remote
@@ -2252,6 +2346,7 @@ def _check_remotes(
     # Resolved once, and only when a call will be made.
     gh = _resolve_program("gh") if lookups else None
     pulls: dict[str, dict[str, tuple[_PullRequest, ...]]] = {}
+    ci_answers: dict[str, _GitHubCi] = {}
     checked: dict[str, dict[str, dict[str, Any]]] = {}
     if lookups and gh is None:
         for group, _ in lookups:
@@ -2260,7 +2355,7 @@ def _check_remotes(
 
     def ask(
         job: tuple[dict[str, Any], list[str]],
-    ) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]], int]:
+    ) -> tuple[str | None, dict[str, tuple[_PullRequest, ...]], _GitHubCi | None, int]:
         group, names = job
         assert gh is not None
         return _query_github(runner, gh, group["remote"]["key"], names)
@@ -2272,10 +2367,12 @@ def _check_remotes(
             list(pool.map(query, chosen)) if remote_checks else [None] * len(groups)
         )
         for (group, _), future in zip(lookups, pending):
-            reason, listed, asked_at = future.result()
+            reason, listed, ci, asked_at = future.result()
             if reason is None:
                 group["pr_lookup"] = {"status": "live", "reason": None, "checked_at": None}
                 pulls[group["remote"]["key"]] = listed
+                if ci is not None:
+                    ci_answers[group["remote"]["key"]] = ci
                 checked.setdefault(group["remote"]["key"], {})["pull_requests"] = (
                     _pull_requests_record(asked_at, listed)
                 )
@@ -2308,10 +2405,20 @@ def _check_remotes(
         remote_answers: dict[str, RemoteAnswer] = {}
         for group, answer in zip(groups, answers):
             key = group["remote"]["key"]
+            ci = None
             if answer is not None and answer.reason is None:
                 basis = "live"
                 group["remote"]["check"] = {"status": "live", "reason": None}
                 checked.setdefault(key, {})["heads"] = _heads_record(answer)
+                reading = ci_answers.get(key)
+                if (
+                    group["pr_lookup"]["status"] == "live"
+                    and answer.sha is not None
+                    and reading is not None
+                    and reading.state is not None
+                    and reading.oid == answer.sha
+                ):
+                    ci = reading.state
             else:
                 heads = (saved.get(key) or {}).get("heads")
                 if heads is None:
@@ -2325,7 +2432,7 @@ def _check_remotes(
                     "checked_at": _utc_text(heads["at"]),
                 }
                 answer = _recorded_answer(heads)
-            group["default_branch"] = {"name": answer.name, "sha": answer.sha}
+            group["default_branch"] = {"name": answer.name, "sha": answer.sha, "ci": ci}
             remote_answers[key] = RemoteAnswer(basis, answer.at, dict(answer.branches))
             for clone, context in _usable_clones(group["clones"], contexts):
                 work.append((context, clone, answer, group, basis))

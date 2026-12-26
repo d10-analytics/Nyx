@@ -2656,7 +2656,7 @@ def test_without_a_remote_head_the_one_clone_base_name_proves_the_remote_only_ti
     split = w.collect(github_lookup=True)
 
     repository = repository_of(split, w.a)
-    assert repository["default_branch"] == {"name": None, "sha": None}
+    assert repository["default_branch"] == {"name": None, "sha": None, "ci": None}
     assert {
         clone_at(split, member)["verdict_base"]["name"] for member in (w.a, w.b)
     } == {"trunk", "master"}
@@ -2705,7 +2705,7 @@ def test_without_a_remote_head_the_agreed_base_name_proves_a_tip_no_clone_holds(
     proved = w.collect(github_lookup=True)
 
     repository = repository_of(proved, w.a)
-    assert repository["default_branch"] == {"name": None, "sha": None}
+    assert repository["default_branch"] == {"name": None, "sha": None, "ci": None}
     assert {
         clone_at(proved, member)["verdict_base"]["name"] for member in (w.a, w.b)
     } == {"trunk"}, "control: the clones' verdict bases agree on one name"
@@ -4547,19 +4547,18 @@ def give_no_commits(name: str):
     return change
 
 
-def test_the_current_schema_is_accepted_schema_12_refused_and_no_commits_yet_is_strict(
+def test_the_current_schema_is_accepted_schema_13_refused_and_no_commits_yet_is_strict(
     status_document,
 ):
     """One collection serves every proof: each case mutates its own copy."""
-    assert status_document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 13
-    assert models.parse_checkouts(json.dumps(status_document))["schema_version"] == 13
+    assert status_document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 14
+    assert models.parse_checkouts(json.dumps(status_document))["schema_version"] == 14
 
     old = doc_copy(status_document)
-    old["schema_version"] = 12
+    old["schema_version"] = 13
     for repository in old["repositories"]:
-        for copy in repository["clones"]:
-            for branch in copy["branches"] or []:
-                del branch["checkout_skipped"]
+        if repository["default_branch"] is not None:
+            del repository["default_branch"]["ci"]
     assert refusal_of(old) == "unsupported schema version"
 
     document = doc_copy(status_document)
@@ -8047,19 +8046,18 @@ def test_the_parser_refuses_not_merged_for_a_declared_branch_with_no_code_status
 
 
 @posix_only
-def test_the_parser_accepts_each_collected_document_and_refuses_schema_12(
+def test_the_parser_accepts_each_collected_document_and_refuses_schema_13(
     prerequisite_world,
 ):
     w = prerequisite_world
     for document in (w.c0, w.c1, w.c2):
-        assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 13
+        assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 14
         assert models.parse_checkouts(json.dumps(document))
     stale = doc_copy(w.c1)
-    stale["schema_version"] = 12
+    stale["schema_version"] = 13
     for repository in stale["repositories"]:
-        for copy in repository["clones"]:
-            for branch in copy["branches"] or []:
-                del branch["checkout_skipped"]
+        if repository["default_branch"] is not None:
+            del repository["default_branch"]["ci"]
     assert refusal_of(stale) == "unsupported schema version"
 
 

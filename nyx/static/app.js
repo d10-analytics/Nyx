@@ -45,7 +45,7 @@
   // The card reads the checkout facts document at exactly this schema, and the
   // digest covers every top-level key except the digest and its observation
   // instant, so a document the collector wrote authenticates unchanged.
-  const CHECKOUTS_SCHEMA_VERSION = 13;
+  const CHECKOUTS_SCHEMA_VERSION = 14;
   const CHECKOUTS_DIGEST_OMITTED = ["checkouts_digest", "observed_at"];
   const CHECKOUTS_KEYS = [
     "schema_version", "checkouts_digest", "observed_at", "configuration_revision",
@@ -1399,6 +1399,16 @@
       clone.local_default?.name === name && clone.local_default.sha === sha;
   }
 
+  // The colour state of a project's repositories: any failed wins, else any
+  // pending, and passed only when every one passed.
+  function combinedCiState(groups) {
+    const states = groups.map((group) => group.default_branch.ci);
+    if (states.includes("failed")) return "failed";
+    if (states.includes("pending")) return "pending";
+    if (states.length && states.every((state) => state === "passed")) return "passed";
+    return null;
+  }
+
   // The marker of a column whose project has a repository with every clone clean
   // and synced; "" when it does not, or when that cannot be told.
   function cleanMarkerHtml(project) {
@@ -1408,9 +1418,12 @@
       group.clones.some((clone) => checkoutName(clone.path) === project));
     if (!groups.length || !groups.every((group) =>
       group.clones.every((clone) => isCleanSyncedClone(group, clone)))) return "";
+    const ci = combinedCiState(groups);
+    const words = ci === null ? "" : `; CI ${ci}`;
+    const tone = ci === null ? "" : ` ci-${ci}`;
     const label = text("Repository clean and synced as of " +
-      clockText(utcDate(served.observed_at), false));
-    return `<span class="clean-marker" role="img" aria-label="${label}" title="${label}"> ✦</span>`;
+      clockText(utcDate(served.observed_at), false) + words);
+    return `<span class="clean-marker${tone}" role="img" aria-label="${label}" title="${label}"> ✦</span>`;
   }
 
   function columnHeadHtml(project) {

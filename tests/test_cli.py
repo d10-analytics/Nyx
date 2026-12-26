@@ -2250,7 +2250,7 @@ def test_subprocess_prints_the_package_list_of_the_configured_workspace(tmp_path
 
     assert completed.returncode == 0, completed.stderr
     document = models.parse_checkouts(completed.stdout)
-    assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 13
+    assert document["schema_version"] == models.CHECKOUTS_SCHEMA_VERSION == 14
     assert document["package_scan"] == {"status": "complete", "finished_policy": "configured"}
     assert [
         (p["package_path"], p["finished"], p["package_id"], p["superseded"], p["branch"]["name"])
@@ -2429,6 +2429,25 @@ def test_plain_output_prints_attention_first_and_the_assigned_clone_of_the_packa
     [clone_line] = [line for line in plain if line.startswith(path + "  ")]
     assert clone_line.startswith(f'{path}  assigned "Fictional/Drafts/a"  branch "trunk"  ')
     assert plain.index(clone_line) == len(document["attention"])
+
+
+def test_plain_checkouts_lines_ignore_ci_state(tmp_path, account):
+    folder, _repository, root, _record = _package_world(tmp_path, ["Shipped"])
+    scanned = checkouts.collect_checkouts(
+        [str(folder)],
+        deadline_ns=time.monotonic_ns() + 60 * 10**9,
+        remote_checks=False,
+        package_scan=checkouts.PackageScan(root.resolve(), ("Shipped",)),
+    )
+    document = models.parse_checkouts(scanned)
+    [group] = document["repositories"]
+    assert group["remote"] is not None
+    changed = json.loads(json.dumps(document))
+    for repository in changed["repositories"]:
+        if repository["remote"] is not None:
+            repository["default_branch"]["ci"] = "failed"
+
+    assert cli.format_checkouts(document) == cli.format_checkouts(changed)
 
 
 def _availability_vocabulary() -> tuple[set[str], set[str]]:

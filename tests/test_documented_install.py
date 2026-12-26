@@ -1688,7 +1688,7 @@ def test_checkout_system_readme_states_the_folder_rule_and_the_suggestion_rule()
 def test_protocols_readme_states_the_checkout_schema_and_its_two_fields():
     readme = _normalized("docs/systems/protocols/README.md")
     for marker in (
-        "The checkout document is schema 13, and its two whole-document fields are part of "
+        "The checkout document is schema 14, and its two whole-document fields are part of "
         "the digest",
         "`configuration_revision` is `null` or one lowercase 64-character SHA-256 digest",
         "`folder_suggestions` holds entries of exactly `{path, package_count}`",
@@ -1698,6 +1698,19 @@ def test_protocols_readme_states_the_checkout_schema_and_its_two_fields():
         "`derive_removable` then adds `worktree_not_clean` for that branch",
         "`prerequisite_main_fact` is the single mapping from a package's Code Status state",
         "`parse_checkouts` refuses a fact its own package's Code Status contradicts",
+    ):
+        assert marker in readme, marker
+
+
+def test_readme_lists_why_the_clean_marker_has_no_colour():
+    readme = _normalized("README.md")
+    for marker in (
+        "it is green, yellow or red from the remote default head's GitHub checks",
+        "no checks",
+        "the lookup is off or failed",
+        "a token cannot read checks",
+        "the remote is not GitHub's",
+        "a push lands between the two calls of one scan",
     ):
         assert marker in readme, marker
 

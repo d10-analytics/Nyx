@@ -575,10 +575,10 @@ def parse_catalog(payload: bytes | str | Mapping[str, Any]) -> Catalog:
 
 
 # ---------------------------------------------------------------------------
-# Checkout facts document (schema 13)
+# Checkout facts document (schema 14)
 # ---------------------------------------------------------------------------
 
-CHECKOUTS_SCHEMA_VERSION = 13
+CHECKOUTS_SCHEMA_VERSION = 14
 CHECKOUTS_DIGEST_OMITTED = ("checkouts_digest", "observed_at")
 # A clone lists at most this many local branches; beyond it the clone is
 # reported as ``too_many_branches`` and none of its branches is examined.
@@ -701,7 +701,8 @@ _CHECK_STATUSES = frozenset({"live", "recorded", "failed", "off"})
 _CHECK_FAILURE_REASONS = frozenset(
     {"unreachable", "not_found", "authentication_failed", "timed_out", "failed"}
 )
-_DEFAULT_BRANCH_KEYS = frozenset({"name", "sha"})
+_DEFAULT_BRANCH_KEYS = frozenset({"name", "sha", "ci"})
+_CI_STATES = frozenset({"passed", "pending", "failed"})
 _PR_LOOKUP_KEYS = frozenset({"status", "reason", "checked_at"})
 _PR_LOOKUP_STATUSES = frozenset({"live", "recorded", "off", "unavailable"})
 _PR_LOOKUP_FAILURE_REASONS = frozenset(
@@ -2140,8 +2141,17 @@ def _repository(
         require_keys(default_branch, _DEFAULT_BRANCH_KEYS, f"{name}.default_branch")
         _nullable(default_branch["name"], _text, f"{name}.default_branch.name")
         default_sha = _nullable(default_branch["sha"], _object_id, f"{name}.default_branch.sha")
+        default_ci = default_branch["ci"]
+        if default_ci is not None and (
+            type(default_ci) is not str or default_ci not in _CI_STATES
+        ):
+            raise ProtocolError(
+                f"{name}.default_branch.ci must be null or one of passed, pending or failed"
+            )
         if default_sha is not None and status not in ("live", "recorded"):
-            raise ProtocolError(f"{name}.default_branch.sha requires a live or recorded remote check")
+            raise ProtocolError(
+                f"{name}.default_branch.sha requires a live or recorded remote check"
+            )
         _pr_lookup(
             item["pr_lookup"],
             f"{name}.pr_lookup",
@@ -2149,6 +2159,13 @@ def _repository(
             github_lookup=github_lookup,
             remote_checks=remote_checks,
         )
+        if default_ci is not None and (
+            status != "live" or item["pr_lookup"]["status"] != "live" or default_sha is None
+        ):
+            raise ProtocolError(
+                f"{name}.default_branch.ci requires a live remote check, "
+                "a live pull-request lookup and a non-null sha"
+            )
     lookup_used = remote is not None and item["pr_lookup"]["status"] in ("live", "recorded")
     clones = _list(item["clones"], f"{name}.clones")
     if not clones or (remote is None and len(clones) != 1):

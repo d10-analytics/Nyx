@@ -6,12 +6,17 @@ README is narrative only.
 ## Responsibilities
 
 - Typed validation of catalog and checkout documents.
-- The checkout document is schema 13, and its two whole-document fields are part
+- The checkout document is schema 14, and its two whole-document fields are part
   of the digest: `configuration_revision` is `null` or one lowercase
   64-character SHA-256 digest, and `folder_suggestions` holds entries of exactly
   `{path, package_count}` whose paths are absolute, strictly increasing in
   natural path order, never a configured folder, and whose counts are at least
   one package each; the list is empty while the package scan is unavailable.
+- Every remote repository group's `default_branch` holds exactly `name`, `sha`
+  and `ci`: `ci` is null, `passed`, `pending` or `failed`, and a non-null `ci`
+  requires a `live` remote check, a `live` pull request lookup and a non-null
+  `sha`. The never-checked initial form is `{name, sha: null, ci: null}`, and
+  no reader accepts schema 13.
 - Every branch of a clone carries `checkout_skipped` as a boolean. It is true
   when the collector omitted the worktree that holds the branch because its path
   is unrepresentable or another repository claims the path. `derive_removable`

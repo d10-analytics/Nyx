@@ -469,8 +469,11 @@ and ignores `GH_HOST` and `GH_REPO`. A networked run makes one `gh` request per
 GitHub repository, however many clones share it, in the same 60 seconds as the git
 remote checks, and `--no-network` makes none. The request only reads: it asks for
 the newest 10 pull requests whose head branch has each local branch name of that
-repository's clones. Whether a remote is on GitHub is judged from the `origin` URL
-as configured, even when an `insteadOf` rewrite sends git elsewhere: the host must
+repository's clones, and for the default branch head's commit and check rollup
+state in the same request. A token that cannot read the head's checks still
+keeps its pull requests and leaves the CI state unknown. Whether a remote is on
+GitHub is judged from the `origin` URL as configured, even when an `insteadOf`
+rewrite sends git elsewhere: the host must
 be `github.com` or a `*.ghe.com` host, and the path exactly `owner/repo`. Any
 other host, a GitHub Enterprise Server host included, is `not_github` and is never
 asked.
@@ -513,6 +516,20 @@ pull request is never matched on the commit alone, and one whose
 contains the commit; otherwise the git checks decide as if it were not listed. A
 commit no local branch holds takes no `pull_request` rung. The rung is never
 remembered in the cache file.
+
+The `--json` document gives each remote a `default_branch` of `name`, `sha` and
+`ci`: `name` and `sha` are the default branch name and head commit the live check
+named when it answered, else what the saved check named, each `null` when that
+check named none. With no check, `name` is the name every clone of the remote
+agrees on, or `null` when they do not agree, and `sha` is `null`. `ci` is the
+GitHub check state of that head from the same request: `passed`, `pending` or
+`failed`, or `null` whenever no state is known from this scan. It is `null` when
+there are no checks, the token cannot read them, the GitHub lookup is off or
+failed, the remote is not GitHub's, remote checks are off, the remote check
+failed or was answered from a saved check, the pull request lookup was answered
+from saved facts, or the commit the checks describe is not the head this scan's
+live `ls-remote` reported (for example a push between the two calls). The check
+state is never saved in the cache file.
 
 Recorded values are the last successful remote check and pull-request lookup of
 each remote, kept in the cache file and used when a run is offline or a check
@@ -1396,13 +1413,25 @@ prerequisite." as its start text for a screen reader. Neither signal depends on
 what the board displays or on what the search hides.
 
 A column heading ends in `✦` when the project's repository is clean and synced;
-hover it to read "Repository clean and synced as of" and the local time of the
-checkout scan it comes from. The project's repository is found by folder name:
-every served repository with a checkout folder named exactly like the project,
+hover it to read "Repository clean and synced as of", the local time of the
+checkout scan it comes from and, when the GitHub check state is known, `; CI
+passed`, `; CI pending` or `; CI failed`. The marker is green, yellow or red from
+the remote default head's GitHub checks. The project's repository is found by
+folder name: every served repository with a checkout folder named exactly like
+the project,
 with all of its clones, including those under other names. Each clone must have
 no uncommitted or untracked files, no operation in progress, no index lock, no
 stash and no linked worktree, hold no local branch but the default, be on it,
 and have it at the commit a live check of `origin` just reported.
+
+When the project has several repositories, any `failed` makes the marker red
+whatever the others; otherwise any `pending` makes it yellow, including beside an
+unknown one; it is green only when every repository is `passed`, and it has no
+colour when one is `passed` and another unknown. Unknown never counts as passed.
+The marker has no colour, and its words are just the time, when no checks are
+known: there are no checks, the GitHub lookup is off or failed, a token cannot
+read checks, the remote is not GitHub's, or a push landed between the two calls
+of one scan.
 
 The marker is the only one, so its absence is not a verdict. A column can lack it
 because something is left to clean up or sync; a sibling clone holds work; no
